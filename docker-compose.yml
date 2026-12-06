@@ -1,0 +1,134 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: spiko-fin-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: spiko_fin
+      POSTGRES_USER: spiko
+      POSTGRES_PASSWORD: ${SPIKO_DB_PASSWORD:-spiko_local_dev}
+    ports:
+      - "127.0.0.1:${SPIKO_DB_PORT:-5433}:5432"
+    volumes:
+      - spiko_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U spiko -d spiko_fin"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: spiko-fin-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - spiko_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  otel-lgtm:
+    image: grafana/otel-lgtm:latest
+    container_name: spiko-fin-otel-lgtm
+    restart: unless-stopped
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        bash /etc/spiko-fin/patch-index.sh
+        exec /otel-lgtm/entrypoint.sh
+    ports:
+      - "127.0.0.1:3000:3000"   # Grafana UI (anonymous Admin / admin:admin)
+      - "127.0.0.1:4317:4317"   # OTLP gRPC receiver
+      - "127.0.0.1:4318:4318"   # OTLP HTTP receiver
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_SECURITY_ALLOW_EMBEDDING: "true"
+      GF_SECURITY_COOKIE_SAMESITE: "none"
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Admin"
+      GF_SERVER_ROUTER_LOGGING: "true"
+      ENABLE_LOGS_GRAFANA: "true"
+      ENABLE_LOGS_ALL: "false"
+    volumes:
+      - ./docker/grafana/patch-index.sh:/etc/spiko-fin/patch-index.sh:ro
+      - ./docker/grafana/provisioning/spiko-fin-dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/spiko-fin-dashboards.yaml:ro
+      - ./docker/grafana/dashboards:/etc/spiko-fin/dashboards:ro
+      - ./docker/prometheus/prometheus.yaml:/otel-lgtm/prometheus.yaml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:3000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 90s
+      retries: 15
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.16.0
+    container_name: spiko-fin-postgres-exporter
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATA_SOURCE_URI: postgres:5432/spiko_fin?sslmode=disable
+      DATA_SOURCE_USER: spiko
+      DATA_SOURCE_PASS: ${SPIKO_DB_PASSWORD:-spiko_local_dev}
+    ports:
+      - "127.0.0.1:9187:9187"
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.55.1
+    container_name: spiko-fin-cadvisor
+    restart: unless-stopped
+    privileged: true
+    command:
+      - --housekeeping_interval=15s
+      - --docker_only=true
+      - --store_container_labels=false
+      - --disable_metrics=advtcp,cpuset,disk,diskIO,hugetlb,memory_numa,referenced_memory,resctrl,sched,tcp,udp
+    ports:
+      - "127.0.0.1:8081:8080"
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: spiko-fin:local
+    container_name: spiko-fin-app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      otel-lgtm:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      SPIKO_DB_URL: jdbc:postgresql://postgres:5432/spiko_fin
+      SPIKO_DB_USERNAME: spiko
+      SPIKO_DB_PASSWORD: ${SPIKO_DB_PASSWORD:-spiko_local_dev}
+      SPIKO_REDIS_HOST: redis
+      SPIKO_REDIS_PORT: 6379
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://otel-lgtm:4318/v1/traces
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://otel-lgtm:4318/v1/logs
+      OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: http://otel-lgtm:4318/v1/metrics
+
+volumes:
+  spiko_postgres_data:
+  spiko_redis_data:

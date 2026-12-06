@@ -1,0 +1,19 @@
+management:
+  logging:
+    export:
+      otlp:
+        enabled: false
+  opentelemetry:
+    enabled: false
+  otlp:
+    metrics:
+      export:
+        enabled: false
+  tracing:
+    sampling:
+      probability: 0.0
+
+logging:
+  level:
+    root: INFO
+    com.spiko.fin: DEBUG

@@ -1,0 +1,21 @@
+spring:
+  datasource:
+    password: ${SPIKO_DB_PASSWORD:spiko_local_dev}
+
+management:
+  endpoint:
+    health:
+      show-details: always
+  tracing:
+    sampling:
+      probability: 1.0
+  otlp:
+    metrics:
+      export:
+        step: 10s
+
+logging:
+  level:
+    root: INFO
+    com.spiko.fin: DEBUG
+    org.hibernate.SQL: DEBUG

@@ -1,0 +1,141 @@
+{
+  "uid": "spiko-fin-overview",
+  "title": "spiko-fin — Fintech Platform Overview",
+  "description": "RED HTTP metrics, App CPU/JVM RAM, PostgreSQL & Redis Container CPU/RAM, PostgreSQL DB Health, and HikariCP.",
+  "schemaVersion": 39,
+  "version": 2,
+  "refresh": "10s",
+  "tags": ["spiko-fin", "fintech", "spring-boot", "opentelemetry", "postgres"],
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "HTTP Request Rate (RPS)",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "reqps" } },
+      "targets": [
+        {
+          "expr": "sum by (uri, status) (rate(http_server_requests_milliseconds_count{service_name=\"spiko-fin\"}[1m]))",
+          "legendFormat": "{{uri}} [{{status}}]"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "HTTP P95 Latency (ms)",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "ms" } },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, uri) (rate(http_server_requests_milliseconds_bucket{service_name=\"spiko-fin\"}[5m])))",
+          "legendFormat": "p95 {{uri}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "App CPU Usage (%)",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 7 },
+      "fieldConfig": { "defaults": { "unit": "percent", "min": 0 } },
+      "targets": [
+        {
+          "expr": "process_cpu_usage{service_name=\"spiko-fin\"} * 100",
+          "legendFormat": "JVM Process CPU %"
+        },
+        {
+          "expr": "system_cpu_usage{service_name=\"spiko-fin\"} * 100",
+          "legendFormat": "Host System CPU %"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "App JVM RAM (Heap & Non-Heap)",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 7 },
+      "fieldConfig": { "defaults": { "unit": "bytes" } },
+      "targets": [
+        {
+          "expr": "sum by (area) (jvm_memory_used_bytes{service_name=\"spiko-fin\"})",
+          "legendFormat": "used {{area}}"
+        },
+        {
+          "expr": "sum by (area) (jvm_memory_committed_bytes{service_name=\"spiko-fin\"})",
+          "legendFormat": "committed {{area}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Container CPU Usage — App, PostgreSQL & Redis (%)",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 14 },
+      "fieldConfig": { "defaults": { "unit": "percent", "min": 0 } },
+      "targets": [
+        {
+          "expr": "sum by (name) (rate(container_cpu_usage_seconds_total{name=~\"spiko-fin-(app|postgres|redis)\"}[1m])) * 100",
+          "legendFormat": "{{name}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Container RAM Usage — App, PostgreSQL & Redis",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 14 },
+      "fieldConfig": { "defaults": { "unit": "bytes" } },
+      "targets": [
+        {
+          "expr": "container_memory_working_set_bytes{name=~\"spiko-fin-(app|postgres|redis)\"}",
+          "legendFormat": "{{name}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "PostgreSQL Active / Idle Connections & HikariCP Pool",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 21 },
+      "targets": [
+        {
+          "expr": "sum by (state) (pg_stat_activity_count{datname=\"spiko_fin\"})",
+          "legendFormat": "pg {{state}}"
+        },
+        {
+          "expr": "hikaricp_connections_active{service_name=\"spiko-fin\"}",
+          "legendFormat": "hikari active"
+        },
+        {
+          "expr": "hikaricp_connections_idle{service_name=\"spiko-fin\"}",
+          "legendFormat": "hikari idle"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "PostgreSQL Cache Hit Ratio (%), Deadlocks & Rollbacks",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 21 },
+      "targets": [
+        {
+          "expr": "100 * (pg_stat_database_blks_hit{datname=\"spiko_fin\"} / clamp_min(pg_stat_database_blks_hit{datname=\"spiko_fin\"} + pg_stat_database_blks_read{datname=\"spiko_fin\"}, 1))",
+          "legendFormat": "buffer cache hit %"
+        },
+        {
+          "expr": "pg_stat_database_deadlocks{datname=\"spiko_fin\"}",
+          "legendFormat": "deadlocks"
+        },
+        {
+          "expr": "rate(pg_stat_database_xact_rollback{datname=\"spiko_fin\"}[5m])",
+          "legendFormat": "rollbacks/s"
+        }
+      ]
+    }
+  ]
+}
