@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: PR Diff Hygiene & Secret/Fintech Guard
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Checking whitespace and conflict markers..."
+          git diff --check "${BASE_SHA}...${HEAD_SHA}"
+
+          echo "Checking for forbidden sensitive files..."
+          CHANGED_FILES=$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")
+          FORBIDDEN=$(
+            printf '%s\n' "${CHANGED_FILES}" |
+            grep -E '(^|/)\.env($|\.)|\.(pem|key|p12|pfx|jks|keystore)$|(^|/)id_(rsa|ed25519)$' |
+            grep -Ev '(^|/)\.env\.(example|sample|template)$' || true
+          )
+          if [ -n "${FORBIDDEN}" ]; then
+            echo "::error::Forbidden sensitive file(s) in PR: ${FORBIDDEN}"
+            exit 1
+          fi
+
+          echo "Scanning added lines for private keys..."
+          FULL_DIFF=$(git diff -U0 "${BASE_SHA}...${HEAD_SHA}")
+          if printf '%s\n' "${FULL_DIFF}" | grep -qE '^\+[^+].*-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----'; then
+            echo "::error::Private key material detected in PR diff."
+            exit 1
+          fi
+
+          echo "Scanning added src/main Kotlin lines for stray println/TODO..."
+          MAIN_KT_DIFF=$(git diff -U0 "${BASE_SHA}...${HEAD_SHA}" -- ':(glob)src/main/**/*.kt')
+          if printf '%s\n' "${MAIN_KT_DIFF}" | grep -E '^\+[^+]' | grep -Ev '^\+\s*(//|/\*|\*)' | grep -qE '\b(println|TODO)\s*\('; then
+            echo "::error::Stray println() or TODO() found in src/main Kotlin code."
+            exit 1
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run full verification gate (Ktlint, Detekt, ArchUnit, Tests, JaCoCo >= 90%, bootJar)
+        run: |
+          chmod +x gradlew
+          ./gradlew check jacocoTestReport jacocoTestCoverageVerification bootJar --no-daemon
+
+      - name: Upload test, JaCoCo, and Detekt reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-reports
+          if-no-files-found: ignore
+          path: |
+            build/reports/tests/test
+            build/reports/jacoco/test
+            build/reports/detekt

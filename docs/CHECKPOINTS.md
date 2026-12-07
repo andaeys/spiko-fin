@@ -4,6 +4,30 @@ This file records verified phase checkpoints on branch `main` so you can audit p
 
 ---
 
+## Checkpoint 3 — Phase 3: Database Schema (`V1`–`V6`), Immutability Triggers, Idempotency & Outbox
+- **Git Tag**: `phase-3-checkpoint` *(to be tagged on `main` immediately after the workflow foundation PR merges)*
+- **Baseline Commit**: `d9c8874`
+- **Date**: `2026-12-07`
+
+### Implemented Capabilities
+- **Flyway SQL Migrations (`src/main/resources/db/migration/`)**:
+  - `V1__create_auth_tables.sql`: `users`, `refresh_tokens` + indexes.
+  - `V2__create_cash_accounts_and_ledger.sql`: `cash_accounts` (`USD` default, `CHECK (balance >= 0)` for `USER_CASH`), `ledger_transactions`, `ledger_entries`, and seeded system accounts (`SYSTEM_CASH_CLEARING`, `SYSTEM_INVESTMENT_POOL`, `SYSTEM_FEE_REVENUE`).
+  - `V3__create_ledger_immutability_triggers.sql`: `prevent_ledger_mutation()` PostgreSQL `BEFORE UPDATE OR DELETE` trigger enforcing append-only accounting tables.
+  - `V4__create_investment_products_and_prices.sql`: `investment_products`, `product_price_history`, and initial seeded `USD` products across all 5 product types.
+  - `V5__create_orders_and_portfolio_holdings.sql`: `investment_orders`, `portfolio_holdings` (`CHECK (units >= 0)`).
+  - `V6__create_idempotency_and_outbox_tables.sql`: `idempotency_keys` (unique `(user_id, idempotency_key)`), `outbox_events`.
+- **Transactional Primitives (`com.spiko.fin.shared.{idempotency,outbox}`)**:
+  - `IdempotencyKeyEntity`, `IdempotencyRepository` (`INSERT ... ON CONFLICT DO NOTHING`), `IdempotencyService` (replay + payload SHA-256 mismatch `422`).
+  - `OutboxEventEntity`, `OutboxEventRepository`, `OutboxEventPublisher`.
+- **Tests**:
+  - Unit: `IdempotencyServiceTest`, `OutboxEventPublisherTest`.
+  - Testcontainers Integration: `LedgerImmutabilityTest`, `IdempotencyDuplicateTest`.
+- **Workflow & Governance Foundation**:
+  - [DEVELOPMENT_WORKFLOW.md](./DEVELOPMENT_WORKFLOW.md), `scripts/pre-pr-review.ps1`, `.github/workflows/ci.yml`, `.github/pull_request_template.md`, `.gitattributes`, and cross-module ArchUnit boundary enforcement.
+
+---
+
 ## Checkpoint 2 — Phase 2: Shared Kernel, Error Contract, Rate Limiting & Telemetry
 - **Git Tag**: `phase-2-checkpoint` (built on `f9c6081` / `phase-2-shared-kernel`)
 - **Date**: `2026-11-27`
@@ -58,6 +82,6 @@ git reset --hard phase-2-checkpoint
 
 ---
 
-## Next Up — Phase 3
-- Flyway SQL migrations `V1`–`V6` (`users`, `refresh_tokens`, `cash_accounts`, `ledger_transactions`, `ledger_entries`, append-only immutability triggers, `investment_products`, `product_price_history`, `investment_orders`, `portfolio_holdings`, `idempotency_keys`, `outbox_events`)
-- Transactional `IdempotencyService` + `OutboxEventPublisher` + unit & Testcontainers concurrency/immutability integration tests
+## Next Up — Phase 4 (`feat/phase-4-auth`)
+- Follow [DEVELOPMENT_WORKFLOW.md](./DEVELOPMENT_WORKFLOW.md) to branch a fresh worktree `feat/phase-4-auth` from `main` after the workflow foundation PR is approved & merged on GitHub.
+- Implement RS256 JWT authentication, Argon2id password hashing, rotating refresh tokens with reuse/theft detection, Redis JTI logout denylist, RBAC `SecurityConfig`, and the `CashAccountProvisioningPort` seam for Phase 5.
