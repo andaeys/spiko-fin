@@ -5,7 +5,8 @@ This file records verified phase checkpoints on branch `main` so you can audit p
 ---
 
 ## Checkpoint 3 — Phase 3: Database Schema (`V1`–`V6`), Immutability Triggers, Idempotency & Outbox
-- **Git Tag**: `phase-3-checkpoint` (baseline commit `d9c8874` + workflow foundation PR)
+- **Git Tag**: `phase-3-checkpoint` *(to be tagged on `main` immediately after the workflow foundation PR merges)*
+- **Baseline Commit**: `d9c8874`
 - **Date**: `2026-12-07`
 
 ### Implemented Capabilities

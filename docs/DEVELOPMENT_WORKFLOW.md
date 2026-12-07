@@ -48,7 +48,7 @@ flowchart LR
 ```
 
 ### Cross-Phase Module Seams (Avoid Rework)
-- **Phase 4 (`auth`) → Phase 5 (`account`)**: `AuthService.register()` atomically provisions a `0.0000 USD` `USER_CASH` row in `cash_accounts`. Expose this behind a clean port (`CashAccountProvisioningPort`) in Phase 4 so Phase 5 adopts it without rewriting `auth`.
+- **Phase 4 (`auth`) → Phase 5 (`account`)**: `AuthService.register()` atomically provisions a `0.0000 USD` `USER_CASH` row in `cash_accounts`. Place the inbound contract (`ProvisionCashAccountUseCase` / `CashAccountProvisioningPort`) under `com.spiko.fin.account.application.port.in` (implemented by a thin persistence adapter in Phase 4 and adopted by `account` in Phase 5) — or have `auth.adapter.out` bridge to `account.application.port.in` — so cross-module ArchUnit rules stay 100% green across both phases.
 - **Phase 5 (`account`) → Phase 7 (`order`)**: Implement a reusable canonical lock-ordering helper (`cash_accounts` sorted by `account_id ASC`) in Phase 5 that Phase 7 extends with `portfolio_holdings` sorted by `(user_id, product_id) ASC`.
 - **Shared-File Hotspots**: Keep edits to `ErrorCode.kt`, `DomainException.kt`, `FintechMetrics.kt`, `SecurityConfig.kt`, and `docs/CHECKPOINTS.md` small and additive.
 
@@ -170,7 +170,7 @@ git worktree prune
 ## Recommended GitHub Branch Protection (`main`)
 
 In **GitHub → Repository Settings → Rules / Branches → `main`**, enable:
-- **Require a pull request before merging** (with human approval required).
+- **Require a pull request before merging** (note: in a solo-maintainer repo, GitHub does not let a PR author formally "Approve" their own PR — set required approvals to `0` while still requiring a PR + green `verify` CI + explicit human click on **Merge pull request**, or use a secondary reviewer account).
 - **Require status checks to pass before merging**: select `verify` (from `.github/workflows/ci.yml`).
 - **Require branches to be up to date before merging**.
 - **Block force pushes and branch deletions**.

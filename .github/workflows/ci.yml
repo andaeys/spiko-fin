@@ -6,9 +6,12 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
@@ -24,30 +27,38 @@ jobs:
 
       - name: PR Diff Hygiene & Secret/Fintech Guard
         if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         shell: bash
         run: |
           set -euo pipefail
-          BASE_SHA="${{ github.event.pull_request.base.sha }}"
-          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
 
           echo "Checking whitespace and conflict markers..."
           git diff --check "${BASE_SHA}...${HEAD_SHA}"
 
           echo "Checking for forbidden sensitive files..."
-          FORBIDDEN=$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}" | grep -E '(^|/)\.env($|\.)|\.(pem|key)$' || true)
+          CHANGED_FILES=$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")
+          FORBIDDEN=$(
+            printf '%s\n' "${CHANGED_FILES}" |
+            grep -E '(^|/)\.env($|\.)|\.(pem|key|p12|pfx|jks|keystore)$|(^|/)id_(rsa|ed25519)$' |
+            grep -Ev '(^|/)\.env\.(example|sample|template)$' || true
+          )
           if [ -n "${FORBIDDEN}" ]; then
             echo "::error::Forbidden sensitive file(s) in PR: ${FORBIDDEN}"
             exit 1
           fi
 
           echo "Scanning added lines for private keys..."
-          if git diff -U0 "${BASE_SHA}...${HEAD_SHA}" -- . ':!.github/workflows/ci.yml' ':!scripts/pre-pr-review.ps1' | grep -E '^\+.*BEGIN [A-Z0-9 ]*PRIVATE KEY'; then
+          FULL_DIFF=$(git diff -U0 "${BASE_SHA}...${HEAD_SHA}")
+          if printf '%s\n' "${FULL_DIFF}" | grep -qE '^\+[^+].*-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----'; then
             echo "::error::Private key material detected in PR diff."
             exit 1
           fi
 
           echo "Scanning added src/main Kotlin lines for stray println/TODO..."
-          if git diff -U0 "${BASE_SHA}...${HEAD_SHA}" -- 'src/main/**/*.kt' | grep -E '^\+.*\b(println|TODO)\s*\('; then
+          MAIN_KT_DIFF=$(git diff -U0 "${BASE_SHA}...${HEAD_SHA}" -- ':(glob)src/main/**/*.kt')
+          if printf '%s\n' "${MAIN_KT_DIFF}" | grep -E '^\+[^+]' | grep -Ev '^\+\s*(//|/\*|\*)' | grep -qE '\b(println|TODO)\s*\('; then
             echo "::error::Stray println() or TODO() found in src/main Kotlin code."
             exit 1
           fi
@@ -62,7 +73,9 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Run full verification gate (Ktlint, Detekt, ArchUnit, Tests, JaCoCo >= 90%, bootJar)
-        run: ./gradlew check jacocoTestReport jacocoTestCoverageVerification bootJar --no-daemon
+        run: |
+          chmod +x gradlew
+          ./gradlew check jacocoTestReport jacocoTestCoverageVerification bootJar --no-daemon
 
       - name: Upload test, JaCoCo, and Detekt reports
         if: always()
