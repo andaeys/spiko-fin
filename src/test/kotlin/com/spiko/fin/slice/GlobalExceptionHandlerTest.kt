@@ -1,17 +1,7 @@
 package com.spiko.fin.slice
 
-import com.spiko.fin.shared.config.BootstrapSecurityConfig
-import com.spiko.fin.shared.config.JacksonConfig
-import com.spiko.fin.shared.config.ObservabilityConfig
 import com.spiko.fin.shared.domain.InsufficientFundsException
 import com.spiko.fin.shared.domain.LockContentionException
-import com.spiko.fin.shared.observability.AuditLogger
-import com.spiko.fin.shared.web.ApiErrorResponseWriter
-import com.spiko.fin.shared.web.CorrelationIdFilter
-import com.spiko.fin.shared.web.GlobalExceptionHandler
-import com.spiko.fin.shared.web.RateLimitingFilter
-import com.spiko.fin.shared.web.RestAccessDeniedHandler
-import com.spiko.fin.shared.web.RestAuthenticationEntryPoint
 import jakarta.validation.Valid
 import jakarta.validation.constraints.DecimalMin
 import jakarta.validation.constraints.NotBlank
@@ -40,19 +30,7 @@ import java.math.BigDecimal
 import java.util.UUID
 
 @WebMvcTest(controllers = [ExceptionProbeController::class])
-@Import(
-    BootstrapSecurityConfig::class,
-    JacksonConfig::class,
-    ObservabilityConfig::class,
-    GlobalExceptionHandler::class,
-    ApiErrorResponseWriter::class,
-    RestAuthenticationEntryPoint::class,
-    RestAccessDeniedHandler::class,
-    CorrelationIdFilter::class,
-    RateLimitingFilter::class,
-    AuditLogger::class,
-    ApiContractSliceTestConfig::class,
-)
+@Import(SpikoWebMvcSliceSupportConfig::class)
 @ActiveProfiles("test")
 @DisplayName("GlobalExceptionHandler WebMvc Slice Tests")
 class GlobalExceptionHandlerTest {

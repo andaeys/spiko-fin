@@ -15,10 +15,6 @@ import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.transaction.support.TransactionTemplate
 import java.math.BigDecimal
 import java.util.UUID
-import java.util.concurrent.Callable
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 @DisplayName("Phase 3 Transactional Idempotency & Outbox Atomicity Integration Tests")
@@ -44,7 +40,7 @@ class IdempotencyDuplicateTest : BaseIntegrationTest() {
         val executionCount = AtomicInteger(0)
 
         val results =
-            runConcurrentIdempotentCalls(threadCount = CONCURRENT_THREADS) {
+            runConcurrently(threadCount = CONCURRENT_THREADS) {
                 executeOrder(
                     userId = userId,
                     idempotencyKey = idempotencyKey,
@@ -217,37 +213,6 @@ class IdempotencyDuplicateTest : BaseIntegrationTest() {
         return userId
     }
 
-    private fun <T : Any> runConcurrentIdempotentCalls(
-        threadCount: Int,
-        action: () -> IdempotentResult<T>,
-    ): List<IdempotentResult<T>> {
-        val executor = Executors.newFixedThreadPool(threadCount)
-        val readyLatch = CountDownLatch(threadCount)
-        val startLatch = CountDownLatch(1)
-
-        return try {
-            val futures =
-                (1..threadCount).map {
-                    executor.submit(
-                        Callable {
-                            readyLatch.countDown()
-                            check(readyLatchAwait(startLatch)) { "Timed out waiting for concurrent start gate" }
-                            action()
-                        },
-                    )
-                }
-            check(readyLatch.await(LATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                "Timed out waiting for worker threads to become ready"
-            }
-            startLatch.countDown()
-            futures.map { it.get(FUTURE_TIMEOUT_SECONDS, TimeUnit.SECONDS) }
-        } finally {
-            executor.shutdownNow()
-        }
-    }
-
-    private fun readyLatchAwait(latch: CountDownLatch): Boolean = latch.await(LATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-
     data class OrderPayload(
         val accountId: UUID,
         val amount: BigDecimal,
@@ -263,7 +228,5 @@ class IdempotencyDuplicateTest : BaseIntegrationTest() {
         private const val CONCURRENT_THREADS = 10
         private const val CONCURRENT_WORK_SIMULATION_MS = 30L
         private const val CREATED_STATUS = 201
-        private const val LATCH_TIMEOUT_SECONDS = 10L
-        private const val FUTURE_TIMEOUT_SECONDS = 30L
     }
 }

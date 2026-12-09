@@ -4,6 +4,39 @@ This file records verified phase checkpoints on branch `main` so you can audit p
 
 ---
 
+## Checkpoint 4 — Phase 4: Authentication & Authorization Module (`auth`)
+- **Git Tag**: `phase-4-auth` *(to be tagged on `main` after PR approval & merge)*
+- **Branch**: `feat/phase-4-auth` (implemented in `implement_auth_module` worktree)
+- **Date**: `2026-12-09`
+
+### Implemented Capabilities
+- **Security & RS256 Infrastructure (`com.spiko.fin.shared.{config,web}`)**:
+  - `JwtProperties` & `JwtKeyConfig`: RS256 asymmetric `NimbusJwtEncoder` / `NimbusJwtDecoder` with `JwtTimestampValidator`, `JwtIssuerValidator`, and `JwtDenylistValidator` (`TokenDenylistLookup`), fail-fast PEM validation (`>= 2048`-bit RSA, ephemeral keys disallowed in `application.yml`/`prod`), and `Argon2PasswordEncoder.defaultsForSpringSecurity_v5_8()`.
+  - `SecurityConfig`: Stateless OAuth2 Resource Server + RBAC (`INVESTOR`, `ADMIN`, `AUDITOR`) replacing `BootstrapSecurityConfig`, unified `ApiResponse` 401/403 handlers on both filter-chain and resource-server paths, and `MdcUserContextFilter`.
+  - `AuthenticatedUser` / `@CurrentUser` / `CurrentUserArgumentResolver` (`WebMvcConfig` + `OpenApiConfig` ignore): extracts verified `UserId` strictly from JWT `sub` for BOLA protection.
+- **Cross-Phase Account Seam (`com.spiko.fin.account`)**:
+  - `CashAccountProvisioningPort` (`account.application.port.in`) & `CashAccountProvisioningAdapter` (`account.adapter.out.persistence`): atomically provisions a `0.0000 USD` `USER_CASH` row in `cash_accounts` during registration.
+- **`auth` Hexagonal Module (`com.spiko.fin.auth`)**:
+  - `domain`: `User`, `Role`, `UserStatus`, `RefreshToken`, `AuthTokens` (pure Kotlin, zero framework dependencies).
+  - `application`: `RegisterUseCase`, `LoginUseCase`, `RefreshTokenUseCase`, `LogoutUseCase`, `GetCurrentUserUseCase`, `JwtTokenProvider`, `AuthService` (timing-equalized Argon2id login, `PESSIMISTIC_WRITE` + `lock_timeout = 5000ms` refresh rotation with `TOKEN_REUSE_DETECTED` family revocation, BOLA logout guard, Redis JTI denylist).
+  - `adapter`: `AuthController` (`POST /api/v1/auth/{register,login,refresh,logout}`, `GET /api/v1/auth/me`), `UserJpaEntity`/`PersistenceAdapter`, `RefreshTokenJpaEntity`/`PersistenceAdapter`, and fail-closed `RedisTokenDenylistAdapter`.
+
+### Verification Snapshot
+- **Build & Automated Gates (`./gradlew clean check jacocoTestReport jacocoTestCoverageVerification bootJar`)**: Passed (Ktlint `0`, Detekt `0`, ArchUnit, JUnit 5, Testcontainers, JaCoCo `>= 90%`, `bootJar`).
+- **Tests**: `116/116` passed (`0` failed, `0` skipped) — ArchUnit (`6`), Unit (`75`), WebMvc Slice (`17`), Testcontainers Integration (`18`).
+- **JaCoCo Line Coverage**:
+  - `auth/domain`: `100.0%` (`94/94`)
+  - `auth/application/service`: `99.0%` (`204/206`)
+  - `auth/adapter/out/redis`: `100.0%` (`15/15`)
+  - `account/adapter/out/persistence`: `100.0%` (`25/25`)
+  - `auth/adapter/out/persistence`: `91.1%` (`102/112`)
+  - `auth/adapter/in/web`: `90.0%` (`108/120`)
+  - `shared/config`: `95.2%` (`256/269`)
+  - `shared/domain`: `98.9%` (`344/348`)
+  - `shared/web`: `90.1%` (`290/322`)
+
+---
+
 ## Checkpoint 3 — Phase 3: Database Schema (`V1`–`V6`), Immutability Triggers, Idempotency & Outbox
 - **Git Tag**: `phase-3-checkpoint` *(to be tagged on `main` immediately after the workflow foundation PR merges)*
 - **Baseline Commit**: `d9c8874`
@@ -82,6 +115,6 @@ git reset --hard phase-2-checkpoint
 
 ---
 
-## Next Up — Phase 4 (`feat/phase-4-auth`)
-- Follow [DEVELOPMENT_WORKFLOW.md](./DEVELOPMENT_WORKFLOW.md) to branch a fresh worktree `feat/phase-4-auth` from `main` after the workflow foundation PR is approved & merged on GitHub.
-- Implement RS256 JWT authentication, Argon2id password hashing, rotating refresh tokens with reuse/theft detection, Redis JTI logout denylist, RBAC `SecurityConfig`, and the `CashAccountProvisioningPort` seam for Phase 5.
+## Next Up — Phase 5 (`feat/phase-5-ledger-account`)
+- Follow [DEVELOPMENT_WORKFLOW.md](./DEVELOPMENT_WORKFLOW.md) to branch a fresh worktree `feat/phase-5-ledger-account` from `main` after the Phase 4 PR is approved & merged on GitHub.
+- Implement the immutable double-entry `ledger` engine (`LedgerPostingService`, `ReconciliationService`), `account` cash wallet (`Deposit` / `Withdraw` with canonical pessimistic lock ordering and idempotency), and adopt the `CashAccountProvisioningPort` contract inside `account`.

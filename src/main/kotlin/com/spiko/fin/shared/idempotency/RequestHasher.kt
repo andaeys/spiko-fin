@@ -1,12 +1,11 @@
 package com.spiko.fin.shared.idempotency
 
+import com.spiko.fin.shared.domain.Sha256
 import org.springframework.stereotype.Component
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.ObjectMapper
 import tools.jackson.databind.node.ArrayNode
 import tools.jackson.databind.node.ObjectNode
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 
 /**
  * Produces deterministic canonical SHA-256 hashes of request payloads for idempotency verification.
@@ -18,14 +17,14 @@ class RequestHasher(
 ) {
     fun hash(payload: Any?): String {
         val canonicalJson = canonicalizeToJson(payload)
-        return sha256Hex(canonicalJson)
+        return Sha256.hex(canonicalJson)
     }
 
     fun hashRawJson(rawJson: String): String {
         val tree = objectMapper.readTree(rawJson)
         val canonicalNode = sortNodeRecursively(tree)
         val canonicalJson = objectMapper.writeValueAsString(canonicalNode)
-        return sha256Hex(canonicalJson)
+        return Sha256.hex(canonicalJson)
     }
 
     private fun canonicalizeToJson(payload: Any?): String {
@@ -56,13 +55,4 @@ class RequestHasher(
             }
             else -> node
         }
-
-    private fun sha256Hex(input: String): String {
-        val digest = MessageDigest.getInstance(SHA_256).digest(input.toByteArray(StandardCharsets.UTF_8))
-        return digest.joinToString(separator = "") { byte -> "%02x".format(byte) }
-    }
-
-    companion object {
-        private const val SHA_256 = "SHA-256"
-    }
 }

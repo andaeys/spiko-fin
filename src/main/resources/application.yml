@@ -49,7 +49,7 @@ spring:
 server:
   port: ${SERVER_PORT:8080}
   shutdown: graceful
-  forward-headers-strategy: framework
+  forward-headers-strategy: ${SPIKO_FORWARD_HEADERS_STRATEGY:none}
   error:
     whitelabel:
       enabled: false
@@ -109,3 +109,11 @@ spiko:
     default-max-requests: ${SPIKO_RATE_LIMIT_DEFAULT_MAX:120}
     auth-max-requests: ${SPIKO_RATE_LIMIT_AUTH_MAX:20}
     order-max-requests: ${SPIKO_RATE_LIMIT_ORDER_MAX:60}
+  security:
+    jwt:
+      issuer: ${SPIKO_JWT_ISSUER:spiko-fin}
+      access-token-ttl: ${SPIKO_JWT_ACCESS_TTL:15m}
+      refresh-token-ttl: ${SPIKO_JWT_REFRESH_TTL:7d}
+      public-key-pem: ${SPIKO_JWT_PUBLIC_KEY_PEM:}
+      private-key-pem: ${SPIKO_JWT_PRIVATE_KEY_PEM:}
+      allow-ephemeral-key-generation: ${SPIKO_JWT_ALLOW_EPHEMERAL_KEYS:false}
