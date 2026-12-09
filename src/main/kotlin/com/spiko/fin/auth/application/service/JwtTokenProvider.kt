@@ -6,6 +6,7 @@ import com.spiko.fin.auth.domain.User
 import com.spiko.fin.shared.config.JwtProperties
 import com.spiko.fin.shared.config.RsaKeyMaterial
 import com.spiko.fin.shared.domain.ClockProvider
+import com.spiko.fin.shared.domain.Sha256
 import com.spiko.fin.shared.domain.UuidV7
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm
 import org.springframework.security.oauth2.jwt.JwsHeader
@@ -13,8 +14,6 @@ import org.springframework.security.oauth2.jwt.JwtClaimsSet
 import org.springframework.security.oauth2.jwt.JwtEncoder
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters
 import org.springframework.stereotype.Service
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Duration
 import java.util.Base64
@@ -75,17 +74,10 @@ class JwtTokenProvider(
         )
     }
 
-    fun hashRefreshToken(rawToken: String): String {
-        val digest =
-            MessageDigest
-                .getInstance(SHA_256_ALGORITHM)
-                .digest(rawToken.trim().toByteArray(StandardCharsets.UTF_8))
-        return digest.joinToString(separator = "") { byte -> "%02x".format(byte) }
-    }
+    fun hashRefreshToken(rawToken: String): String = Sha256.hex(rawToken.trim())
 
     companion object {
         private const val CLAIM_ROLES = "roles"
         private const val REFRESH_TOKEN_BYTE_LENGTH = 32
-        private const val SHA_256_ALGORITHM = "SHA-256"
     }
 }

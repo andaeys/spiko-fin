@@ -22,10 +22,6 @@ import tools.jackson.databind.ObjectMapper
 import java.math.BigDecimal
 import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.Callable
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 
 @DisplayName("Phase 4 Auth End-to-End Integration Tests (PostgreSQL 17 + Redis 7)")
 class AuthFlowIntegrationTest : BaseIntegrationTest() {
@@ -111,7 +107,7 @@ class AuthFlowIntegrationTest : BaseIntegrationTest() {
         val t1 = textAt(regJson, "data", "tokens", "refreshToken")
 
         val responses =
-            runConcurrentActions(CONCURRENT_REFRESH_THREADS) {
+            runConcurrently(CONCURRENT_REFRESH_THREADS) {
                 postJson("/api/v1/auth/refresh", mapOf("refreshToken" to t1))
             }
 
@@ -350,36 +346,6 @@ class AuthFlowIntegrationTest : BaseIntegrationTest() {
             .header(HttpHeaders.AUTHORIZATION, "Bearer $bearerToken")
             .exchange { _, res -> HttpStatus.valueOf(res.statusCode.value()) to (res.bodyTo(String::class.java) ?: "") }
 
-    private fun <T> runConcurrentActions(
-        threadCount: Int,
-        action: () -> T,
-    ): List<T> {
-        val executor = Executors.newFixedThreadPool(threadCount)
-        val readyLatch = CountDownLatch(threadCount)
-        val startLatch = CountDownLatch(1)
-        return try {
-            val futures =
-                (1..threadCount).map {
-                    executor.submit(
-                        Callable {
-                            readyLatch.countDown()
-                            check(startLatch.await(LATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                                "Timed out waiting for concurrent start gate"
-                            }
-                            action()
-                        },
-                    )
-                }
-            check(readyLatch.await(LATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                "Timed out waiting for worker threads"
-            }
-            startLatch.countDown()
-            futures.map { it.get(FUTURE_TIMEOUT_SECONDS, TimeUnit.SECONDS) }
-        } finally {
-            executor.shutdownNow()
-        }
-    }
-
     private fun pathAt(
         root: JsonNode,
         vararg segments: String,
@@ -398,7 +364,5 @@ class AuthFlowIntegrationTest : BaseIntegrationTest() {
 
     companion object {
         private const val CONCURRENT_REFRESH_THREADS = 5
-        private const val LATCH_TIMEOUT_SECONDS = 10L
-        private const val FUTURE_TIMEOUT_SECONDS = 30L
     }
 }

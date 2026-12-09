@@ -4,6 +4,7 @@ import com.spiko.fin.shared.config.JwtDenylistValidator
 import com.spiko.fin.shared.config.JwtKeyConfig
 import com.spiko.fin.shared.config.JwtProperties
 import com.spiko.fin.shared.config.TokenDenylistLookup
+import com.spiko.fin.shared.domain.Sha256
 import com.spiko.fin.shared.domain.UnauthorizedException
 import com.spiko.fin.shared.domain.UserId
 import com.spiko.fin.shared.web.AuthenticatedUser
@@ -12,6 +13,7 @@ import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import org.springframework.security.oauth2.jwt.Jwt
+import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.time.Duration
 import java.time.Instant
@@ -24,11 +26,7 @@ class JwtKeyConfigAndValidatorTest {
 
     @Test
     fun `buildRsaKeyMaterial parses PEM keys with escaped newlines and computes deterministic kid`() {
-        val pair =
-            KeyPairGenerator
-                .getInstance("RSA")
-                .apply { initialize(2048) }
-                .generateKeyPair()
+        val pair = generateRsaKeyPair()
         val publicPem = wrapPem("PUBLIC KEY", pair.public.encoded, newline = "\\n")
         val privatePem = wrapPem("PRIVATE KEY", pair.private.encoded, newline = "\n")
 
@@ -57,16 +55,8 @@ class JwtKeyConfigAndValidatorTest {
             keyConfig.buildRsaKeyMaterial(JwtProperties(publicKeyPem = "abc", allowEphemeralKeyGeneration = true))
         }.isInstanceOf(IllegalStateException::class.java)
 
-        val pairA =
-            KeyPairGenerator
-                .getInstance("RSA")
-                .apply { initialize(2048) }
-                .generateKeyPair()
-        val pairB =
-            KeyPairGenerator
-                .getInstance("RSA")
-                .apply { initialize(2048) }
-                .generateKeyPair()
+        val pairA = generateRsaKeyPair()
+        val pairB = generateRsaKeyPair()
         assertThatThrownBy {
             keyConfig.buildRsaKeyMaterial(
                 JwtProperties(
@@ -76,11 +66,7 @@ class JwtKeyConfigAndValidatorTest {
             )
         }.isInstanceOf(IllegalStateException::class.java)
 
-        val weakPair =
-            KeyPairGenerator
-                .getInstance("RSA")
-                .apply { initialize(1024) }
-                .generateKeyPair()
+        val weakPair = generateRsaKeyPair(bits = 1024)
         assertThatThrownBy {
             keyConfig.buildRsaKeyMaterial(
                 JwtProperties(
@@ -167,6 +153,21 @@ class JwtKeyConfigAndValidatorTest {
         assertThatThrownBy { JwtProperties(refreshTokenTtl = Duration.ofSeconds(-1)) }
             .isInstanceOf(IllegalArgumentException::class.java)
     }
+
+    @Test
+    fun `Sha256 produces deterministic hex digests and validates positive prefix length`() {
+        val expectedEmptyHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        assertThat(Sha256.hex("")).isEqualTo(expectedEmptyHash)
+        assertThat(Sha256.hexPrefix(ByteArray(0), 8)).isEqualTo(expectedEmptyHash.take(16))
+        assertThatThrownBy { Sha256.hexPrefix(ByteArray(0), 0) }
+            .isInstanceOf(IllegalArgumentException::class.java)
+    }
+
+    private fun generateRsaKeyPair(bits: Int = 2048): KeyPair =
+        KeyPairGenerator
+            .getInstance("RSA")
+            .apply { initialize(bits) }
+            .generateKeyPair()
 
     private fun wrapPem(
         label: String,

@@ -16,21 +16,10 @@ import com.spiko.fin.auth.domain.AuthTokens
 import com.spiko.fin.auth.domain.Role
 import com.spiko.fin.auth.domain.User
 import com.spiko.fin.auth.domain.UserStatus
-import com.spiko.fin.shared.config.JacksonConfig
-import com.spiko.fin.shared.config.ObservabilityConfig
-import com.spiko.fin.shared.config.SecurityConfig
-import com.spiko.fin.shared.config.WebMvcConfig
 import com.spiko.fin.shared.domain.AccountId
 import com.spiko.fin.shared.domain.ResourceAlreadyExistsException
 import com.spiko.fin.shared.domain.TokenReuseDetectedException
 import com.spiko.fin.shared.domain.UserId
-import com.spiko.fin.shared.observability.AuditLogger
-import com.spiko.fin.shared.web.ApiErrorResponseWriter
-import com.spiko.fin.shared.web.CorrelationIdFilter
-import com.spiko.fin.shared.web.GlobalExceptionHandler
-import com.spiko.fin.shared.web.RateLimitingFilter
-import com.spiko.fin.shared.web.RestAccessDeniedHandler
-import com.spiko.fin.shared.web.RestAuthenticationEntryPoint
 import io.mockk.Runs
 import io.mockk.every
 import io.mockk.just
@@ -56,18 +45,7 @@ import java.util.UUID
 
 @WebMvcTest(controllers = [AuthController::class])
 @Import(
-    SecurityConfig::class,
-    WebMvcConfig::class,
-    JacksonConfig::class,
-    ObservabilityConfig::class,
-    GlobalExceptionHandler::class,
-    ApiErrorResponseWriter::class,
-    RestAuthenticationEntryPoint::class,
-    RestAccessDeniedHandler::class,
-    CorrelationIdFilter::class,
-    RateLimitingFilter::class,
-    AuditLogger::class,
-    ApiContractSliceTestConfig::class,
+    SpikoWebMvcSliceSupportConfig::class,
     AuthControllerSliceConfig::class,
 )
 @ActiveProfiles("test")

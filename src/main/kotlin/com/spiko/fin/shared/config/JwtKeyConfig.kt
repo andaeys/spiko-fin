@@ -5,6 +5,7 @@ import com.nimbusds.jose.jwk.RSAKey
 import com.nimbusds.jose.jwk.source.ImmutableJWKSet
 import com.nimbusds.jose.proc.SecurityContext
 import com.spiko.fin.shared.domain.ClockProvider
+import com.spiko.fin.shared.domain.Sha256
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
@@ -25,7 +26,6 @@ import org.springframework.security.oauth2.jwt.NimbusJwtDecoder
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
-import java.security.MessageDigest
 import java.security.interfaces.RSAPrivateKey
 import java.security.interfaces.RSAPublicKey
 import java.security.spec.PKCS8EncodedKeySpec
@@ -186,16 +186,10 @@ class JwtKeyConfig {
         return (pair.public as RSAPublicKey) to (pair.private as RSAPrivateKey)
     }
 
-    private fun computeKeyId(publicKey: RSAPublicKey): String {
-        val digest = MessageDigest.getInstance(SHA_256_ALGORITHM).digest(publicKey.encoded)
-        return digest
-            .take(KEY_ID_BYTE_COUNT)
-            .joinToString(separator = "") { byte -> "%02x".format(byte) }
-    }
+    private fun computeKeyId(publicKey: RSAPublicKey): String = Sha256.hexPrefix(publicKey.encoded, KEY_ID_BYTE_COUNT)
 
     companion object {
         private const val RSA_ALGORITHM = "RSA"
-        private const val SHA_256_ALGORITHM = "SHA-256"
         private const val MIN_RSA_KEY_BITS = 2048
         private const val KEY_ID_BYTE_COUNT = 8
         private val PEM_BOUNDARY_REGEX = Regex("-----+(?:BEGIN|END)[^-]+-----+")

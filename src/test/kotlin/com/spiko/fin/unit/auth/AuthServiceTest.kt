@@ -10,16 +10,11 @@ import com.spiko.fin.auth.application.port.out.RefreshTokenPort
 import com.spiko.fin.auth.application.port.out.TokenDenylistPort
 import com.spiko.fin.auth.application.port.out.UserRepositoryPort
 import com.spiko.fin.auth.application.service.AuthService
-import com.spiko.fin.auth.application.service.JwtTokenProvider
 import com.spiko.fin.auth.domain.RefreshToken
 import com.spiko.fin.auth.domain.Role
 import com.spiko.fin.auth.domain.User
 import com.spiko.fin.auth.domain.UserStatus
-import com.spiko.fin.shared.config.JwtKeyConfig
-import com.spiko.fin.shared.config.JwtProperties
-import com.spiko.fin.shared.config.TokenDenylistLookup
 import com.spiko.fin.shared.domain.AccountId
-import com.spiko.fin.shared.domain.ClockProvider
 import com.spiko.fin.shared.domain.ForbiddenException
 import com.spiko.fin.shared.domain.Money
 import com.spiko.fin.shared.domain.ResourceAlreadyExistsException
@@ -40,19 +35,14 @@ import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import org.springframework.security.crypto.password.PasswordEncoder
-import java.time.Clock
 import java.time.Duration
 import java.time.Instant
-import java.time.ZoneOffset
 import java.util.UUID
 
 @DisplayName("AuthService Unit Tests")
 class AuthServiceTest {
     private val fixedInstant = Instant.parse("2026-12-08T10:00:00Z")
-    private val clockProvider =
-        object : ClockProvider {
-            override fun clock(): Clock = Clock.fixed(fixedInstant, ZoneOffset.UTC)
-        }
+    private val harness = AuthTestFixtures.createJwtHarness(instant = fixedInstant)
     private val meterRegistry = SimpleMeterRegistry()
     private val fintechMetrics = FintechMetrics(meterRegistry)
     private val auditLogger = AuditLogger()
@@ -62,29 +52,8 @@ class AuthServiceTest {
     private val cashAccountProvisioningPort = mockk<CashAccountProvisioningPort>()
     private val passwordEncoder = mockk<PasswordEncoder>()
 
-    private val jwtProperties =
-        JwtProperties(
-            issuer = "spiko-fin-test",
-            accessTokenTtl = Duration.ofMinutes(15),
-            refreshTokenTtl = Duration.ofDays(7),
-            allowEphemeralKeyGeneration = true,
-        )
-    private val keyConfig = JwtKeyConfig()
-    private val keyMaterial = keyConfig.buildRsaKeyMaterial(jwtProperties)
-    private val jwtTokenProvider =
-        JwtTokenProvider(
-            jwtEncoder = keyConfig.jwtEncoder(keyMaterial),
-            keyMaterial = keyMaterial,
-            jwtProperties = jwtProperties,
-            clockProvider = clockProvider,
-        )
-    private val jwtDecoder =
-        keyConfig.jwtDecoder(
-            keyMaterial = keyMaterial,
-            jwtProperties = jwtProperties,
-            clockProvider = clockProvider,
-            tokenDenylistLookup = TokenDenylistLookup { false },
-        )
+    private val jwtTokenProvider = harness.tokenProvider
+    private val jwtDecoder = harness.jwtDecoder
 
     private val service =
         AuthService(
@@ -94,7 +63,7 @@ class AuthServiceTest {
             cashAccountProvisioningPort = cashAccountProvisioningPort,
             jwtTokenProvider = jwtTokenProvider,
             passwordEncoder = passwordEncoder,
-            clockProvider = clockProvider,
+            clockProvider = harness.clockProvider,
             auditLogger = auditLogger,
             fintechMetrics = fintechMetrics,
         )
@@ -362,13 +331,5 @@ class AuthServiceTest {
     }
 
     private fun sampleUser(status: UserStatus): User =
-        User(
-            id = UserId.generate(),
-            email = "investor@spiko.fin",
-            passwordHash = "\$argon2id\$v=19\$m=16384,t=2,p=1\$salt\$hash",
-            fullName = "Ada Lovelace",
-            role = Role.INVESTOR,
-            status = status,
-            createdAt = fixedInstant,
-        )
+        AuthTestFixtures.sampleUser(status = status, createdAt = fixedInstant)
 }

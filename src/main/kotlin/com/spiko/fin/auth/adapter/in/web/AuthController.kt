@@ -9,6 +9,8 @@ import com.spiko.fin.auth.application.port.`in`.RefreshTokenCommand
 import com.spiko.fin.auth.application.port.`in`.RefreshTokenUseCase
 import com.spiko.fin.auth.application.port.`in`.RegisterCommand
 import com.spiko.fin.auth.application.port.`in`.RegisterUseCase
+import com.spiko.fin.auth.domain.AuthTokens
+import com.spiko.fin.auth.domain.User
 import com.spiko.fin.shared.domain.UnauthorizedException
 import com.spiko.fin.shared.web.ApiErrorResponseWriter
 import com.spiko.fin.shared.web.ApiResponse
@@ -79,12 +81,7 @@ class AuthController(
                     password = request.password,
                 ),
             )
-        val payload =
-            AuthResponse(
-                user = UserProfileResponse.from(result.user),
-                tokens = TokenPairResponse.from(result.tokens),
-            )
-        return ResponseEntity.ok(ApiResponse.ok(payload, responseWriter.buildMeta()))
+        return okAuthResponse(result.user, result.tokens)
     }
 
     @PostMapping("/refresh")
@@ -94,12 +91,7 @@ class AuthController(
         @Valid @RequestBody request: RefreshTokenRequest,
     ): ResponseEntity<ApiResponse<AuthResponse>> {
         val result = refreshTokenUseCase.refresh(RefreshTokenCommand(request.refreshToken))
-        val payload =
-            AuthResponse(
-                user = UserProfileResponse.from(result.user),
-                tokens = TokenPairResponse.from(result.tokens),
-            )
-        return ResponseEntity.ok(ApiResponse.ok(payload, responseWriter.buildMeta()))
+        return okAuthResponse(result.user, result.tokens)
     }
 
     @PostMapping("/logout")
@@ -133,5 +125,17 @@ class AuthController(
     ): ResponseEntity<ApiResponse<UserProfileResponse>> {
         val user = getCurrentUserUseCase.getCurrentUser(currentUser.userId)
         return ResponseEntity.ok(ApiResponse.ok(UserProfileResponse.from(user), responseWriter.buildMeta()))
+    }
+
+    private fun okAuthResponse(
+        user: User,
+        tokens: AuthTokens,
+    ): ResponseEntity<ApiResponse<AuthResponse>> {
+        val payload =
+            AuthResponse(
+                user = UserProfileResponse.from(user),
+                tokens = TokenPairResponse.from(tokens),
+            )
+        return ResponseEntity.ok(ApiResponse.ok(payload, responseWriter.buildMeta()))
     }
 }
