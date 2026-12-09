@@ -5,7 +5,7 @@ build/
 *.iml
 *.ipr
 *.iws
-out/
+/out/
 .DS_Store
 *.log
 .env
