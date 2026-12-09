@@ -20,3 +20,8 @@ logging:
     root: INFO
     com.spiko.fin: INFO
     org.hibernate.SQL: WARN
+
+spiko:
+  security:
+    jwt:
+      allow-ephemeral-key-generation: false

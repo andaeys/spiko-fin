@@ -17,3 +17,8 @@ logging:
   level:
     root: INFO
     com.spiko.fin: DEBUG
+
+spiko:
+  security:
+    jwt:
+      allow-ephemeral-key-generation: true

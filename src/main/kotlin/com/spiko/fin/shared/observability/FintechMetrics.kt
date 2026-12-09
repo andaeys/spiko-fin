@@ -72,6 +72,20 @@ class FintechMetrics(
         reconciliationFailuresCounter.increment()
     }
 
+    fun recordAuthEvent(
+        action: String,
+        outcome: String,
+    ) {
+        meterRegistry
+            .counter(
+                METRIC_AUTH_EVENTS_TOTAL,
+                TAG_ACTION,
+                action,
+                TAG_OUTCOME,
+                outcome,
+            ).increment()
+    }
+
     companion object {
         const val METRIC_ORDERS_TOTAL = "spiko_orders_total"
         const val METRIC_ORDER_VOLUME_USD = "spiko_order_volume_usd"
@@ -81,6 +95,7 @@ class FintechMetrics(
         const val METRIC_LOCK_CONTENTION = "spiko_lock_contention_total"
         const val METRIC_RATE_LIMIT_EXCEEDED = "spiko_rate_limit_exceeded_total"
         const val METRIC_RECONCILIATION_FAILURES = "spiko_reconciliation_failures_total"
+        const val METRIC_AUTH_EVENTS_TOTAL = "spiko_auth_events_total"
 
         private const val TAG_SIDE = "side"
         private const val TAG_PRODUCT_TYPE = "product_type"
@@ -88,5 +103,6 @@ class FintechMetrics(
         private const val TAG_OPERATION = "operation"
         private const val TAG_RESOURCE = "resource"
         private const val TAG_BUCKET = "bucket"
+        private const val TAG_ACTION = "action"
     }
 }

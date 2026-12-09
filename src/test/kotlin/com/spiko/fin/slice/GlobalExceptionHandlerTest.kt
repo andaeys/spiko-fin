@@ -1,8 +1,8 @@
 package com.spiko.fin.slice
 
-import com.spiko.fin.shared.config.BootstrapSecurityConfig
 import com.spiko.fin.shared.config.JacksonConfig
 import com.spiko.fin.shared.config.ObservabilityConfig
+import com.spiko.fin.shared.config.SecurityConfig
 import com.spiko.fin.shared.domain.InsufficientFundsException
 import com.spiko.fin.shared.domain.LockContentionException
 import com.spiko.fin.shared.observability.AuditLogger
@@ -41,7 +41,7 @@ import java.util.UUID
 
 @WebMvcTest(controllers = [ExceptionProbeController::class])
 @Import(
-    BootstrapSecurityConfig::class,
+    SecurityConfig::class,
     JacksonConfig::class,
     ObservabilityConfig::class,
     GlobalExceptionHandler::class,

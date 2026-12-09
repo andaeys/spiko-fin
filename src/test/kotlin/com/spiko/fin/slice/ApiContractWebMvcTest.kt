@@ -1,9 +1,9 @@
 package com.spiko.fin.slice
 
-import com.spiko.fin.shared.config.BootstrapSecurityConfig
 import com.spiko.fin.shared.config.JacksonConfig
 import com.spiko.fin.shared.config.ObservabilityConfig
 import com.spiko.fin.shared.config.RateLimitProperties
+import com.spiko.fin.shared.config.SecurityConfig
 import com.spiko.fin.shared.observability.AuditLogger
 import com.spiko.fin.shared.observability.FintechMetrics
 import com.spiko.fin.shared.web.ApiErrorResponseWriter
@@ -29,7 +29,8 @@ import org.springframework.context.annotation.Primary
 import org.springframework.data.domain.PageImpl
 import org.springframework.data.domain.PageRequest
 import org.springframework.security.access.prepost.PreAuthorize
-import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity
+import org.springframework.security.oauth2.jwt.JwtDecoder
+import org.springframework.security.oauth2.jwt.JwtException
 import org.springframework.security.test.context.support.WithMockUser
 import org.springframework.test.context.ActiveProfiles
 import org.springframework.test.web.servlet.MockMvc
@@ -41,7 +42,7 @@ import java.math.BigDecimal
 
 @WebMvcTest(controllers = [ApiContractTestController::class])
 @Import(
-    BootstrapSecurityConfig::class,
+    SecurityConfig::class,
     JacksonConfig::class,
     ObservabilityConfig::class,
     GlobalExceptionHandler::class,
@@ -200,8 +201,11 @@ class MutableStubRateLimiter : RateLimiter {
 }
 
 @TestConfiguration
-@EnableMethodSecurity
 class ApiContractSliceTestConfig {
+    @Bean
+    @Primary
+    fun stubJwtDecoder(): JwtDecoder = JwtDecoder { throw JwtException("Stub decoder") }
+
     @Bean
     @Primary
     fun stubRateLimiter(): MutableStubRateLimiter = MutableStubRateLimiter()

@@ -36,7 +36,8 @@ class MissingHeaderException(
 class UnauthorizedException(
     message: String = ErrorCode.UNAUTHORIZED.defaultMessage,
     details: List<ErrorDetail> = emptyList(),
-) : DomainException(ErrorCode.UNAUTHORIZED, message, details)
+    cause: Throwable? = null,
+) : DomainException(ErrorCode.UNAUTHORIZED, message, details, cause)
 
 class TokenReuseDetectedException(
     message: String = ErrorCode.TOKEN_REUSE_DETECTED.defaultMessage,
@@ -55,7 +56,8 @@ class ResourceNotFoundException(
 class ResourceAlreadyExistsException(
     message: String = ErrorCode.RESOURCE_ALREADY_EXISTS.defaultMessage,
     details: List<ErrorDetail> = emptyList(),
-) : DomainException(ErrorCode.RESOURCE_ALREADY_EXISTS, message, details)
+    cause: Throwable? = null,
+) : DomainException(ErrorCode.RESOURCE_ALREADY_EXISTS, message, details, cause)
 
 class ConcurrentModificationException(
     message: String = ErrorCode.CONCURRENT_MODIFICATION.defaultMessage,
