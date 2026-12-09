@@ -157,14 +157,7 @@ class RateLimitingFilter(
         if (principal != null) {
             return "user:$principal"
         }
-        val forwardedFor =
-            request
-                .getHeader(HEADER_FORWARDED_FOR)
-                ?.split(",")
-                ?.firstOrNull()
-                ?.trim()
-                ?.takeIf { it.isNotBlank() }
-        val remoteIp = forwardedFor ?: request.remoteAddr ?: "unknown"
+        val remoteIp = request.remoteAddr?.takeIf { it.isNotBlank() } ?: "unknown"
         return "ip:$remoteIp"
     }
 
@@ -172,7 +165,6 @@ class RateLimitingFilter(
         const val HEADER_LIMIT = "X-RateLimit-Limit"
         const val HEADER_REMAINING = "X-RateLimit-Remaining"
         const val HEADER_RETRY_AFTER = "Retry-After"
-        private const val HEADER_FORWARDED_FOR = "X-Forwarded-For"
         private const val BUCKET_AUTH = "auth"
         private const val BUCKET_ORDERS = "orders"
         private const val BUCKET_DEFAULT = "default"

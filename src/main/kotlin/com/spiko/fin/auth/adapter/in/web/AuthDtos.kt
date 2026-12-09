@@ -28,7 +28,8 @@ data class RegisterRequest(
     )
     val fullName: String = "",
 ) {
-    override fun toString(): String = "RegisterRequest(email='[REDACTED]', password='[REDACTED]', fullName='$fullName')"
+    override fun toString(): String =
+        "RegisterRequest(email='[REDACTED]', password='[REDACTED]', fullName='[REDACTED]')"
 }
 
 data class LoginRequest(
@@ -74,6 +75,10 @@ data class UserProfileResponse(
     val status: String,
     val createdAt: Instant,
 ) {
+    override fun toString(): String =
+        "UserProfileResponse(id=$id, email='[REDACTED]', fullName='[REDACTED]', " +
+            "role='$role', status='$status', createdAt=$createdAt)"
+
     companion object {
         fun from(user: User): UserProfileResponse =
             UserProfileResponse(

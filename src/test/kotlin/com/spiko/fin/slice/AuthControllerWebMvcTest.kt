@@ -2,6 +2,8 @@ package com.spiko.fin.slice
 
 import com.spiko.fin.auth.adapter.`in`.web.AuthController
 import com.spiko.fin.auth.application.port.`in`.GetCurrentUserUseCase
+import com.spiko.fin.auth.application.port.`in`.LoginCommand
+import com.spiko.fin.auth.application.port.`in`.LoginResult
 import com.spiko.fin.auth.application.port.`in`.LoginUseCase
 import com.spiko.fin.auth.application.port.`in`.LogoutCommand
 import com.spiko.fin.auth.application.port.`in`.LogoutUseCase
@@ -76,6 +78,9 @@ class AuthControllerWebMvcTest {
 
     @Autowired
     private lateinit var registerUseCase: RegisterUseCase
+
+    @Autowired
+    private lateinit var loginUseCase: LoginUseCase
 
     @Autowired
     private lateinit var refreshTokenUseCase: RefreshTokenUseCase
@@ -223,6 +228,83 @@ class AuthControllerWebMvcTest {
         assertThat(logoutSlot.captured.accessTokenId).isEqualTo("jti-logout-001")
         assertThat(logoutSlot.captured.accessTokenExpiresAt).isEqualTo(expiresAt)
         assertThat(logoutSlot.captured.refreshToken).isEqualTo("opaque-rt-1")
+    }
+
+    @Test
+    fun `login returns 200 OK on valid payload and 400 VALIDATION_FAILED on blank credentials`() {
+        val userId = UserId(UUID.fromString("019a7c2b-8f1a-7c00-9b44-1f2e3a4b5c6d"))
+        every { loginUseCase.login(LoginCommand("investor@spiko.fin", "StrongPassword123!")) } returns
+            LoginResult(
+                user =
+                    User(
+                        id = userId,
+                        email = "investor@spiko.fin",
+                        passwordHash = "hash",
+                        fullName = "Ada Lovelace",
+                        role = Role.INVESTOR,
+                        status = UserStatus.ACTIVE,
+                        createdAt = Instant.parse("2026-12-08T10:00:00Z"),
+                    ),
+                tokens =
+                    AuthTokens(
+                        accessToken = "jwt-login",
+                        refreshToken = "opaque-login",
+                        expiresInSeconds = 900,
+                    ),
+            )
+
+        mockMvc
+            .post("/api/v1/auth/login") {
+                contentType = MediaType.APPLICATION_JSON
+                content = """{"email":"investor@spiko.fin","password":"StrongPassword123!"}"""
+            }.andExpect {
+                status { isOk() }
+                jsonPath("$.success") { value(true) }
+                jsonPath("$.data.tokens.accessToken") { value("jwt-login") }
+            }
+
+        mockMvc
+            .post("/api/v1/auth/login") {
+                contentType = MediaType.APPLICATION_JSON
+                content = """{"email":"bad-email","password":""}"""
+            }.andExpect {
+                status { isBadRequest() }
+                jsonPath("$.error.code") { value("VALIDATION_FAILED") }
+            }
+    }
+
+    @Test
+    fun `logout accepts omitted request body and rejects JWT missing jti claim`() {
+        val userId = UUID.fromString("019a7c2b-8f1a-7c00-9b44-1f2e3a4b5c6d")
+        val expiresAt = Instant.parse("2026-12-08T12:00:00Z")
+        val logoutSlot = slot<LogoutCommand>()
+        every { logoutUseCase.logout(capture(logoutSlot)) } just Runs
+
+        mockMvc
+            .post("/api/v1/auth/logout") {
+                with(investorJwt(userId, "jti-bodyless", expiresAt))
+            }.andExpect {
+                status { isOk() }
+                jsonPath("$.data.loggedOut") { value(true) }
+            }
+
+        assertThat(logoutSlot.captured.refreshToken).isNull()
+
+        mockMvc
+            .post("/api/v1/auth/logout") {
+                with(
+                    jwt()
+                        .jwt { builder ->
+                            builder
+                                .subject(userId.toString())
+                                .claim("roles", listOf("INVESTOR"))
+                                .expiresAt(expiresAt)
+                        }.authorities(SimpleGrantedAuthority("ROLE_INVESTOR")),
+                )
+            }.andExpect {
+                status { isUnauthorized() }
+                jsonPath("$.error.code") { value("UNAUTHORIZED") }
+            }
     }
 
     private fun investorJwt(

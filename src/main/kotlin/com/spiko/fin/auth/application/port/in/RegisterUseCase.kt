@@ -9,7 +9,8 @@ data class RegisterCommand(
     val password: String,
     val fullName: String,
 ) {
-    override fun toString(): String = "RegisterCommand(email='[REDACTED]', password='[REDACTED]', fullName='$fullName')"
+    override fun toString(): String =
+        "RegisterCommand(email='[REDACTED]', password='[REDACTED]', fullName='[REDACTED]')"
 }
 
 data class RegisterResult(

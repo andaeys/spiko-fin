@@ -15,6 +15,16 @@ data class JwtProperties(
     val privateKeyPem: String = "",
     val allowEphemeralKeyGeneration: Boolean = false,
 ) {
+    init {
+        require(issuer.isNotBlank()) { "spiko.security.jwt.issuer must not be blank." }
+        require(!accessTokenTtl.isNegative && !accessTokenTtl.isZero) {
+            "spiko.security.jwt.access-token-ttl must be strictly positive."
+        }
+        require(!refreshTokenTtl.isNegative && !refreshTokenTtl.isZero) {
+            "spiko.security.jwt.refresh-token-ttl must be strictly positive."
+        }
+    }
+
     override fun toString(): String =
         "JwtProperties(issuer='$issuer', accessTokenTtl=$accessTokenTtl, " +
             "refreshTokenTtl=$refreshTokenTtl, publicKeyConfigured=${publicKeyPem.isNotBlank()}, " +

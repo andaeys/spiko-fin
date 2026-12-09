@@ -21,8 +21,8 @@ data class User(
     fun isActive(): Boolean = status == UserStatus.ACTIVE
 
     override fun toString(): String =
-        "User(id=$id, email='$email', passwordHash='[REDACTED]', " +
-            "fullName='$fullName', role=$role, status=$status, createdAt=$createdAt)"
+        "User(id=$id, email='[REDACTED]', passwordHash='[REDACTED]', " +
+            "fullName='[REDACTED]', role=$role, status=$status, createdAt=$createdAt)"
 
     companion object {
         const val MIN_PASSWORD_LENGTH = 8

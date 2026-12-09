@@ -37,7 +37,11 @@ class AuthDomainTest {
         assertThat(user.status).isEqualTo(UserStatus.ACTIVE)
         assertThat(user.isActive()).isTrue()
         assertThat(user.createdAt).isEqualTo(now)
-        assertThat(user.toString()).doesNotContain("\$argon2id\$hash").contains("[REDACTED]")
+        assertThat(user.toString())
+            .doesNotContain("\$argon2id\$hash")
+            .doesNotContain("alice.smith@spiko.fin")
+            .doesNotContain("Alice Smith")
+            .contains("[REDACTED]")
     }
 
     @Test

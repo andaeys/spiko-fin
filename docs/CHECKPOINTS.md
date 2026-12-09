@@ -6,7 +6,7 @@ This file records verified phase checkpoints on branch `main` so you can audit p
 
 ## Checkpoint 4 — Phase 4: Authentication & Authorization Module (`auth`)
 - **Git Tag**: `phase-4-auth` *(to be tagged on `main` after PR approval & merge)*
-- **Branch**: `feat/phase-4-auth`
+- **Branch**: `feat/phase-4-auth` (implemented in `implement_auth_module` worktree)
 - **Date**: `2026-12-09`
 
 ### Implemented Capabilities
@@ -23,15 +23,17 @@ This file records verified phase checkpoints on branch `main` so you can audit p
 
 ### Verification Snapshot
 - **Build & Automated Gates (`./gradlew clean check jacocoTestReport jacocoTestCoverageVerification bootJar`)**: Passed (Ktlint `0`, Detekt `0`, ArchUnit, JUnit 5, Testcontainers, JaCoCo `>= 90%`, `bootJar`).
-- **Tests**: `108/108` passed (`0` failed, `0` skipped) — ArchUnit (`6`), Unit (`71`), WebMvc Slice (`15`), Testcontainers Integration (`16`).
+- **Tests**: `116/116` passed (`0` failed, `0` skipped) — ArchUnit (`6`), Unit (`75`), WebMvc Slice (`17`), Testcontainers Integration (`18`).
 - **JaCoCo Line Coverage**:
   - `auth/domain`: `100.0%` (`94/94`)
   - `auth/application/service`: `99.0%` (`204/206`)
+  - `auth/adapter/out/redis`: `100.0%` (`15/15`)
   - `account/adapter/out/persistence`: `100.0%` (`25/25`)
-  - `auth/adapter/out/persistence`: `95.7%` (`90/94`)
-  - `auth/adapter/in/web`: `90.7%` (`107/118`)
-  - `shared/config`: `95.0%` (`249/262`)
+  - `auth/adapter/out/persistence`: `91.1%` (`102/112`)
+  - `auth/adapter/in/web`: `90.0%` (`108/120`)
+  - `shared/config`: `95.2%` (`256/269`)
   - `shared/domain`: `98.9%` (`344/348`)
+  - `shared/web`: `90.1%` (`290/322`)
 
 ---
 

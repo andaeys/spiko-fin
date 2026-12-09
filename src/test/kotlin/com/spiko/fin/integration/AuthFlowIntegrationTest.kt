@@ -1,10 +1,16 @@
 package com.spiko.fin.integration
 
+import com.spiko.fin.account.application.port.`in`.CashAccountProvisioningPort
+import com.spiko.fin.auth.application.port.out.UserRepositoryPort
+import com.spiko.fin.auth.domain.User
 import com.spiko.fin.shared.domain.UuidV7
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
@@ -14,7 +20,12 @@ import org.springframework.transaction.support.TransactionTemplate
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.ObjectMapper
 import java.math.BigDecimal
+import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 @DisplayName("Phase 4 Auth End-to-End Integration Tests (PostgreSQL 17 + Redis 7)")
 class AuthFlowIntegrationTest : BaseIntegrationTest() {
@@ -30,19 +41,29 @@ class AuthFlowIntegrationTest : BaseIntegrationTest() {
     @Autowired
     private lateinit var passwordEncoder: PasswordEncoder
 
+    @Autowired
+    private lateinit var userRepositoryPort: UserRepositoryPort
+
+    @Autowired
+    private lateinit var cashAccountProvisioningPort: CashAccountProvisioningPort
+
+    @Autowired
+    private lateinit var stringRedisTemplate: StringRedisTemplate
+
+    @BeforeEach
+    fun resetAuthRateLimitBuckets() {
+        val keys = stringRedisTemplate.keys("spiko:ratelimit:auth:*")
+        if (!keys.isNullOrEmpty()) {
+            stringRedisTemplate.delete(keys)
+        }
+    }
+
     @Test
     fun `register provisions Argon2id user and 0_0000 USD cash wallet, login succeeds, and duplicate returns 409`() {
         val email = "Investor-${UuidV7.next()}@Spiko.FIN"
         val password = "StrongPassword123!"
-        val clientIp = "10.10.1.1"
 
-        val regJson =
-            registerInvestor(
-                email = email,
-                password = password,
-                fullName = "Ada Lovelace",
-                clientIp = clientIp,
-            )
+        val regJson = registerInvestor(email = email, password = password, fullName = "Ada Lovelace")
         val userId = UUID.fromString(textAt(regJson, "data", "user", "id"))
         val cashAccountId = UUID.fromString(textAt(regJson, "data", "cashAccountId"))
         val refreshToken = textAt(regJson, "data", "tokens", "refreshToken")
@@ -52,25 +73,21 @@ class AuthFlowIntegrationTest : BaseIntegrationTest() {
         assertThat(textAt(regJson, "data", "tokens", "accessToken")).isNotBlank()
 
         verifyPersistedRegistration(userId, cashAccountId, refreshToken)
-        verifyDuplicateAndLoginFlows(email, password, userId, clientIp)
+        verifyDuplicateAndLoginFlows(email, password, userId)
     }
 
     @Test
     fun `refresh rotates tokens and replaying a revoked token revokes the entire token family`() {
-        val email = "Rotate-${UuidV7.next()}@spiko.fin"
-        val clientIp = "10.10.1.2"
-        val regJson = registerInvestor(email, "StrongPassword123!", "Rotation User", clientIp)
+        val regJson = registerInvestor("Rotate-${UuidV7.next()}@spiko.fin", "StrongPassword123!", "Rotation User")
         val userId = UUID.fromString(textAt(regJson, "data", "user", "id"))
         val t1 = textAt(regJson, "data", "tokens", "refreshToken")
 
-        val (rotStatus, rotBody) =
-            postJson("/api/v1/auth/refresh", mapOf("refreshToken" to t1), clientIp = clientIp)
+        val (rotStatus, rotBody) = postJson("/api/v1/auth/refresh", mapOf("refreshToken" to t1))
         assertThat(rotStatus).isEqualTo(HttpStatus.OK)
         val t2 = textAt(objectMapper.readTree(rotBody), "data", "tokens", "refreshToken")
         assertThat(t2).isNotEqualTo(t1)
 
-        val (replayStatus, replayBody) =
-            postJson("/api/v1/auth/refresh", mapOf("refreshToken" to t1), clientIp = clientIp)
+        val (replayStatus, replayBody) = postJson("/api/v1/auth/refresh", mapOf("refreshToken" to t1))
         assertThat(replayStatus).isEqualTo(HttpStatus.UNAUTHORIZED)
         assertThat(textAt(objectMapper.readTree(replayBody), "error", "code")).isEqualTo("TOKEN_REUSE_DETECTED")
 
@@ -82,17 +99,72 @@ class AuthFlowIntegrationTest : BaseIntegrationTest() {
             )
         assertThat(activeTokensLeft).isEqualTo(0)
 
-        val (t2Status, t2Body) =
-            postJson("/api/v1/auth/refresh", mapOf("refreshToken" to t2), clientIp = clientIp)
+        val (t2Status, t2Body) = postJson("/api/v1/auth/refresh", mapOf("refreshToken" to t2))
         assertThat(t2Status).isEqualTo(HttpStatus.UNAUTHORIZED)
         assertThat(textAt(objectMapper.readTree(t2Body), "error", "code")).isEqualTo("TOKEN_REUSE_DETECTED")
     }
 
     @Test
+    fun `concurrent refresh requests on same token serialize via pessimistic lock and revoke family on race`() {
+        val regJson = registerInvestor("Race-${UuidV7.next()}@spiko.fin", "StrongPassword123!", "Race User")
+        val userId = UUID.fromString(textAt(regJson, "data", "user", "id"))
+        val t1 = textAt(regJson, "data", "tokens", "refreshToken")
+
+        val responses =
+            runConcurrentActions(CONCURRENT_REFRESH_THREADS) {
+                postJson("/api/v1/auth/refresh", mapOf("refreshToken" to t1))
+            }
+
+        assertThat(responses.count { it.first == HttpStatus.OK }).isEqualTo(1)
+        val rejections = responses.filter { it.first != HttpStatus.OK }
+        assertThat(rejections).hasSize(CONCURRENT_REFRESH_THREADS - 1)
+        assertThat(rejections).allSatisfy { (status, body) ->
+            assertThat(status).isEqualTo(HttpStatus.UNAUTHORIZED)
+            assertThat(textAt(objectMapper.readTree(body), "error", "code")).isEqualTo("TOKEN_REUSE_DETECTED")
+        }
+
+        val activeTokensLeft =
+            jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM refresh_tokens WHERE user_id = ? AND revoked = false",
+                Int::class.java,
+                userId,
+            )
+        assertThat(activeTokensLeft).isEqualTo(0)
+    }
+
+    @Test
+    fun `registration transaction failure rolls back both users and cash_accounts atomically`() {
+        val newUser =
+            User.createInvestor(
+                email = "Rollback-${UuidV7.next()}@spiko.fin",
+                passwordHash = checkNotNull(passwordEncoder.encode("StrongPassword123!")),
+                fullName = "Rollback User",
+                now = Instant.now(),
+            )
+
+        assertThatThrownBy {
+            transactionTemplate.executeWithoutResult {
+                val saved = userRepositoryPort.save(newUser)
+                cashAccountProvisioningPort.provisionUserCashAccount(saved.id, "USD")
+                error("Simulated mid-registration failure")
+            }
+        }.isInstanceOf(IllegalStateException::class.java)
+
+        val userCount =
+            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM users WHERE id = ?", Int::class.java, newUser.id.value)
+        val accountCount =
+            jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM cash_accounts WHERE user_id = ?",
+                Int::class.java,
+                newUser.id.value,
+            )
+        assertThat(userCount).isEqualTo(0)
+        assertThat(accountCount).isEqualTo(0)
+    }
+
+    @Test
     fun `logout denylists access token JTI in Redis and revokes refresh session`() {
-        val email = "Logout-${UuidV7.next()}@spiko.fin"
-        val clientIp = "10.10.1.3"
-        val regJson = registerInvestor(email, "StrongPassword123!", "Logout User", clientIp)
+        val regJson = registerInvestor("Logout-${UuidV7.next()}@spiko.fin", "StrongPassword123!", "Logout User")
         val accessToken = textAt(regJson, "data", "tokens", "accessToken")
         val refreshToken = textAt(regJson, "data", "tokens", "refreshToken")
 
@@ -101,50 +173,42 @@ class AuthFlowIntegrationTest : BaseIntegrationTest() {
                 path = "/api/v1/auth/logout",
                 payload = mapOf("refreshToken" to refreshToken),
                 bearerToken = accessToken,
-                clientIp = clientIp,
             )
         assertThat(logoutStatus).isEqualTo(HttpStatus.OK)
         assertThat(pathAt(objectMapper.readTree(logoutBody), "data", "loggedOut").asBoolean()).isTrue()
 
-        val (afterLogoutStatus, afterLogoutBody) = getWithBearer("/api/v1/auth/me", accessToken, clientIp)
+        val (afterLogoutStatus, afterLogoutBody) = getWithBearer("/api/v1/auth/me", accessToken)
         assertThat(afterLogoutStatus).isEqualTo(HttpStatus.UNAUTHORIZED)
         assertThat(textAt(objectMapper.readTree(afterLogoutBody), "error", "code")).isEqualTo("UNAUTHORIZED")
 
-        val (refreshAfterLogoutStatus, _) =
-            postJson("/api/v1/auth/refresh", mapOf("refreshToken" to refreshToken), clientIp = clientIp)
+        val (refreshAfterLogoutStatus, _) = postJson("/api/v1/auth/refresh", mapOf("refreshToken" to refreshToken))
         assertThat(refreshAfterLogoutStatus).isEqualTo(HttpStatus.UNAUTHORIZED)
     }
 
     @Test
-    fun `RBAC enforces INVESTOR, AUDITOR, and ADMIN route boundaries with unified 403 ApiResponse`() {
-        val invJson =
-            registerInvestor(
-                email = "rbac-investor-${UuidV7.next()}@spiko.fin",
-                password = "StrongPassword123!",
-                fullName = "Inv",
-                clientIp = "10.10.1.4",
-            )
+    fun `RBAC enforces INVESTOR, AUDITOR, and ADMIN route boundaries and rejects malformed JWT with 401`() {
+        val invJson = registerInvestor("rbac-investor-${UuidV7.next()}@spiko.fin", "StrongPassword123!", "Inv")
         val investorToken = textAt(invJson, "data", "tokens", "accessToken")
-        val auditorToken = seedUserAndLogin("rbac-auditor-${UuidV7.next()}@spiko.fin", "AUDITOR", "10.10.1.5")
-        val adminToken = seedUserAndLogin("rbac-admin-${UuidV7.next()}@spiko.fin", "ADMIN", "10.10.1.6")
+        val auditorToken = seedUserAndLogin("rbac-auditor-${UuidV7.next()}@spiko.fin", "AUDITOR")
+        val adminToken = seedUserAndLogin("rbac-admin-${UuidV7.next()}@spiko.fin", "ADMIN")
 
-        val (invAdminStatus, invAdminBody) = getWithBearer("/api/v1/admin/products", investorToken, "10.10.1.4")
+        val (invAdminStatus, invAdminBody) = getWithBearer("/api/v1/admin/products", investorToken)
         assertThat(invAdminStatus).isEqualTo(HttpStatus.FORBIDDEN)
         assertForbiddenEnvelope(objectMapper.readTree(invAdminBody))
 
-        val (invReconcileStatus, _) = getWithBearer("/api/v1/admin/ledger/reconcile", investorToken, "10.10.1.4")
+        val (invReconcileStatus, _) = getWithBearer("/api/v1/admin/ledger/reconcile", investorToken)
         assertThat(invReconcileStatus).isEqualTo(HttpStatus.FORBIDDEN)
 
-        val (audProductsStatus, _) = getWithBearer("/api/v1/admin/products", auditorToken, "10.10.1.5")
+        val (audProductsStatus, _) = getWithBearer("/api/v1/admin/products", auditorToken)
         assertThat(audProductsStatus).isEqualTo(HttpStatus.FORBIDDEN)
 
-        val (audReconcileStatus, _) = getWithBearer("/api/v1/admin/ledger/reconcile", auditorToken, "10.10.1.5")
+        val (audReconcileStatus, _) = getWithBearer("/api/v1/admin/ledger/reconcile", auditorToken)
         assertThat(audReconcileStatus).isEqualTo(HttpStatus.NOT_FOUND)
 
-        val (adminProductsStatus, _) = getWithBearer("/api/v1/admin/products", adminToken, "10.10.1.6")
+        val (adminProductsStatus, _) = getWithBearer("/api/v1/admin/products", adminToken)
         assertThat(adminProductsStatus).isEqualTo(HttpStatus.NOT_FOUND)
 
-        val (malformedStatus, malformedBody) = getWithBearer("/api/v1/auth/me", "invalid.jwt.token", "10.10.1.7")
+        val (malformedStatus, malformedBody) = getWithBearer("/api/v1/auth/me", "invalid.jwt.token")
         assertThat(malformedStatus).isEqualTo(HttpStatus.UNAUTHORIZED)
         val malformedJson = objectMapper.readTree(malformedBody)
         assertThat(malformedJson.path("success").asBoolean()).isFalse()
@@ -184,13 +248,11 @@ class AuthFlowIntegrationTest : BaseIntegrationTest() {
         email: String,
         password: String,
         userId: UUID,
-        clientIp: String,
     ) {
         val (dupStatus, dupBody) =
             postJson(
                 path = "/api/v1/auth/register",
                 payload = mapOf("email" to email.uppercase(), "password" to password, "fullName" to "Ada Clone"),
-                clientIp = clientIp,
             )
         assertThat(dupStatus).isEqualTo(HttpStatus.CONFLICT)
         assertThat(textAt(objectMapper.readTree(dupBody), "error", "code")).isEqualTo("RESOURCE_ALREADY_EXISTS")
@@ -199,26 +261,20 @@ class AuthFlowIntegrationTest : BaseIntegrationTest() {
             postJson(
                 path = "/api/v1/auth/login",
                 payload = mapOf("email" to email.uppercase(), "password" to password),
-                clientIp = clientIp,
             )
         assertThat(loginStatus).isEqualTo(HttpStatus.OK)
         val loginAccessToken = textAt(objectMapper.readTree(loginBody), "data", "tokens", "accessToken")
 
-        val (meStatus, meBody) = getWithBearer("/api/v1/auth/me", loginAccessToken, clientIp)
+        val (meStatus, meBody) = getWithBearer("/api/v1/auth/me", loginAccessToken)
         assertThat(meStatus).isEqualTo(HttpStatus.OK)
         assertThat(textAt(objectMapper.readTree(meBody), "data", "id")).isEqualTo(userId.toString())
 
         val (badPwStatus, badPwBody) =
-            postJson(
-                path = "/api/v1/auth/login",
-                payload = mapOf("email" to email, "password" to "WrongPassword123!"),
-                clientIp = clientIp,
-            )
+            postJson("/api/v1/auth/login", mapOf("email" to email, "password" to "WrongPassword123!"))
         val (unknownStatus, unknownBody) =
             postJson(
-                "/api/v1/auth/login",
-                mapOf("email" to "missing-${UuidV7.next()}@spiko.fin", "password" to password),
-                clientIp = clientIp,
+                path = "/api/v1/auth/login",
+                payload = mapOf("email" to "missing-${UuidV7.next()}@spiko.fin", "password" to password),
             )
         assertThat(badPwStatus).isEqualTo(HttpStatus.UNAUTHORIZED)
         assertThat(unknownStatus).isEqualTo(HttpStatus.UNAUTHORIZED)
@@ -230,13 +286,11 @@ class AuthFlowIntegrationTest : BaseIntegrationTest() {
         email: String,
         password: String,
         fullName: String,
-        clientIp: String,
     ): JsonNode {
         val (status, body) =
             postJson(
                 path = "/api/v1/auth/register",
                 payload = mapOf("email" to email, "password" to password, "fullName" to fullName),
-                clientIp = clientIp,
             )
         assertThat(status).isEqualTo(HttpStatus.CREATED)
         val json = objectMapper.readTree(body)
@@ -247,7 +301,6 @@ class AuthFlowIntegrationTest : BaseIntegrationTest() {
     private fun seedUserAndLogin(
         email: String,
         role: String,
-        clientIp: String,
     ): String {
         val rawPassword = "StrongPassword123!"
         val encoded = checkNotNull(passwordEncoder.encode(rawPassword))
@@ -266,11 +319,7 @@ class AuthFlowIntegrationTest : BaseIntegrationTest() {
             )
         }
         val (status, body) =
-            postJson(
-                path = "/api/v1/auth/login",
-                payload = mapOf("email" to email, "password" to rawPassword),
-                clientIp = clientIp,
-            )
+            postJson("/api/v1/auth/login", mapOf("email" to email, "password" to rawPassword))
         assertThat(status).isEqualTo(HttpStatus.OK)
         return textAt(objectMapper.readTree(body), "data", "tokens", "accessToken")
     }
@@ -279,13 +328,11 @@ class AuthFlowIntegrationTest : BaseIntegrationTest() {
         path: String,
         payload: Any,
         bearerToken: String? = null,
-        clientIp: String = "10.10.1.99",
     ): Pair<HttpStatus, String> =
         apiClient()
             .post()
             .uri(path)
             .contentType(MediaType.APPLICATION_JSON)
-            .header("X-Forwarded-For", clientIp)
             .apply {
                 if (bearerToken != null) {
                     header(HttpHeaders.AUTHORIZATION, "Bearer $bearerToken")
@@ -296,14 +343,42 @@ class AuthFlowIntegrationTest : BaseIntegrationTest() {
     private fun getWithBearer(
         path: String,
         bearerToken: String,
-        clientIp: String = "10.10.1.99",
     ): Pair<HttpStatus, String> =
         apiClient()
             .get()
             .uri(path)
-            .header("X-Forwarded-For", clientIp)
             .header(HttpHeaders.AUTHORIZATION, "Bearer $bearerToken")
             .exchange { _, res -> HttpStatus.valueOf(res.statusCode.value()) to (res.bodyTo(String::class.java) ?: "") }
+
+    private fun <T> runConcurrentActions(
+        threadCount: Int,
+        action: () -> T,
+    ): List<T> {
+        val executor = Executors.newFixedThreadPool(threadCount)
+        val readyLatch = CountDownLatch(threadCount)
+        val startLatch = CountDownLatch(1)
+        return try {
+            val futures =
+                (1..threadCount).map {
+                    executor.submit(
+                        Callable {
+                            readyLatch.countDown()
+                            check(startLatch.await(LATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                                "Timed out waiting for concurrent start gate"
+                            }
+                            action()
+                        },
+                    )
+                }
+            check(readyLatch.await(LATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                "Timed out waiting for worker threads"
+            }
+            startLatch.countDown()
+            futures.map { it.get(FUTURE_TIMEOUT_SECONDS, TimeUnit.SECONDS) }
+        } finally {
+            executor.shutdownNow()
+        }
+    }
 
     private fun pathAt(
         root: JsonNode,
@@ -319,5 +394,11 @@ class AuthFlowIntegrationTest : BaseIntegrationTest() {
         assertThat(root.path("success").asBoolean()).isFalse()
         assertThat(textAt(root, "error", "code")).isEqualTo("FORBIDDEN")
         assertThat(pathAt(root, "error", "retryable").asBoolean()).isFalse()
+    }
+
+    companion object {
+        private const val CONCURRENT_REFRESH_THREADS = 5
+        private const val LATCH_TIMEOUT_SECONDS = 10L
+        private const val FUTURE_TIMEOUT_SECONDS = 30L
     }
 }

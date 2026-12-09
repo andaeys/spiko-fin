@@ -49,7 +49,7 @@ spring:
 server:
   port: ${SERVER_PORT:8080}
   shutdown: graceful
-  forward-headers-strategy: framework
+  forward-headers-strategy: ${SPIKO_FORWARD_HEADERS_STRATEGY:none}
   error:
     whitelabel:
       enabled: false

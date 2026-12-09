@@ -13,6 +13,7 @@ import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import org.springframework.security.oauth2.jwt.Jwt
 import java.security.KeyPairGenerator
+import java.time.Duration
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
@@ -155,6 +156,16 @@ class JwtKeyConfigAndValidatorTest {
                 .build()
         assertThatThrownBy { AuthenticatedUser.fromJwt(badJwt) }
             .isInstanceOf(UnauthorizedException::class.java)
+    }
+
+    @Test
+    fun `JwtProperties fails fast on blank issuer or non-positive TTLs`() {
+        assertThatThrownBy { JwtProperties(issuer = "   ") }
+            .isInstanceOf(IllegalArgumentException::class.java)
+        assertThatThrownBy { JwtProperties(accessTokenTtl = Duration.ZERO) }
+            .isInstanceOf(IllegalArgumentException::class.java)
+        assertThatThrownBy { JwtProperties(refreshTokenTtl = Duration.ofSeconds(-1)) }
+            .isInstanceOf(IllegalArgumentException::class.java)
     }
 
     private fun wrapPem(
