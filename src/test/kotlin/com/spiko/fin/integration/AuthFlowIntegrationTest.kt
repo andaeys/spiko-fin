@@ -199,7 +199,7 @@ class AuthFlowIntegrationTest : BaseIntegrationTest() {
         assertThat(audProductsStatus).isEqualTo(HttpStatus.FORBIDDEN)
 
         val (audReconcileStatus, _) = getWithBearer("/api/v1/admin/ledger/reconcile", auditorToken)
-        assertThat(audReconcileStatus).isEqualTo(HttpStatus.NOT_FOUND)
+        assertThat(audReconcileStatus).isEqualTo(HttpStatus.OK)
 
         val (adminProductsStatus, _) = getWithBearer("/api/v1/admin/products", adminToken)
         assertThat(adminProductsStatus).isEqualTo(HttpStatus.NOT_FOUND)

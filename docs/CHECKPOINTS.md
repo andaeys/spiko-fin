@@ -4,6 +4,42 @@ This file records verified phase checkpoints on branch `main` so you can audit p
 
 ---
 
+## Checkpoint 5 — Phase 5: Immutable Double-Entry Ledger (`ledger`) & Cash Wallet (`account`)
+- **Git Tag**: `phase-5-ledger-account` *(to be tagged on `main` after PR approval & merge)*
+- **Branch**: `feat/phase-5-ledger-account`
+- **Date**: `2026-12-10`
+
+### Implemented Capabilities
+- **Shared Concurrency & Persistence Primitives (`com.spiko.fin.shared.{domain,persistence}`)**:
+  - `CanonicalLockOrder`, `HoldingLockKey`, and `CanonicalLockedResources`: unsigned 128-bit UUID comparator (`compareUuidsUnsigned`) matching PostgreSQL `ORDER BY uuid ASC` for deadlock-free `orderAccountIds`, `orderHoldingKeys`, `lockAccountsInOrder`, and Phase 7 `lockAccountsThenHoldings`.
+  - `PostgresLockTimeout`: executes `SET LOCAL lock_timeout = '5000ms'` inside pessimistic locking transactions for fail-fast `409 LOCK_CONTENTION` handling.
+- **Immutable Double-Entry Ledger (`com.spiko.fin.ledger`)**:
+  - `domain`: `LedgerAccountType`, `LedgerEntryType` (`DEBIT`/`CREDIT`), `LedgerReferenceType` (`DEPOSIT`/`WITHDRAW`/`BUY`/`SELL`), `LedgerEntry`, `LedgerEntryDraft`, `LedgerEntryDetail`, `LedgerTransaction` (enforcing `MIN_ENTRIES = 2`, at least one `DEBIT` and one `CREDIT`, matching currency, and `totalDebits() == totalCredits()`), and `ReconciliationReport` (`TransactionImbalance`, `AccountBalanceDiscrepancy`).
+  - `application`: `PostLedgerTransactionUseCase` / `LedgerPostingService` (`Propagation.MANDATORY`), `QueryLedgerUseCase` / `LedgerQueryService` (`page >= 0`, `1 <= size <= 100`), `ReconcileLedgerUseCase` / `ReconciliationService` (dual-invariant check with `FintechMetrics.recordReconciliationFailure()` and `AuditLogger` `LEDGER_RECONCILIATION_DRIFT`).
+  - `adapter`: `LedgerController` (`GET /api/v1/ledger/me` for `INVESTOR`, `GET /api/v1/admin/ledger/reconcile` for `ADMIN`/`AUDITOR`), `LedgerTransactionJpaEntity` / `LedgerEntryJpaEntity` (`updatable = false` + Flyway `V3` triggers), and `LedgerPersistenceAdapter` (`saveAndFlush` parent before entries under `hibernate.order_inserts: true`, paginated SQL join, and native reconciliation queries).
+- **Cash Wallet & Cross-Module Seam (`com.spiko.fin.account`)**:
+  - `domain`: `CashAccount`, `AccountStatus` (`ACTIVE`/`FROZEN`) enforcing credit-normal `credit`/`debit` invariants (`InsufficientFundsException` `422`, `AccountFrozenException` `422`).
+  - `application`: `CashAccountService` implementing `CashAccountProvisioningPort` (`Propagation.MANDATORY`, replacing the Phase 4 persistence stub), `GetAccountBalanceUseCase`, `DepositUseCase`, and `WithdrawUseCase` with scalar ID resolution (Hibernate L1 cache safety), `CanonicalLockOrder` + `PESSIMISTIC_WRITE` + `@Version`, `IdempotencyService` replay (`Idempotency-Replayed: true`), balanced `LedgerPostingService` posting, and `OutboxEventPublisher` (`DepositCompleted`/`WithdrawalCompleted`).
+  - `adapter`: `CashAccountController` (`GET /api/v1/accounts/me`, `POST /api/v1/accounts/deposit`, `POST /api/v1/accounts/withdraw`), `CashAccountJpaEntity` (`@Version`), `CashAccountJpaRepository` (`ORDER BY a.id ASC` `PESSIMISTIC_WRITE`), and `CashAccountPersistenceAdapter`.
+
+### Verification Snapshot
+- **Build & Automated Gates (`./gradlew clean check jacocoTestReport jacocoTestCoverageVerification bootJar`)**: Passed (Ktlint 0, Detekt 0, ArchUnit 6/6, JUnit 5, Testcontainers, JaCoCo >= 90%, bootJar).
+- **Tests**: `178/178` passed (`0` failed, `0` skipped) — ArchUnit (`6`), Unit (`116`), WebMvc Slice (`31`), Testcontainers Integration (`25`).
+- **JaCoCo Line Coverage**:
+  - `shared/domain`: `98.9%` (`375/379`)
+  - `shared/persistence`: `82.4%` (`14/17`)
+  - `ledger/domain`: `100.0%` (`134/134`)
+  - `ledger/application/service`: `100.0%` (`68/68`)
+  - `ledger/adapter/out/persistence`: `73.5%` (`122/166`)
+  - `ledger/adapter/in/web`: `100.0%` (`102/102`)
+  - `account/domain`: `100.0%` (`54/54`)
+  - `account/application/service`: `97.9%` (`238/243`)
+  - `account/adapter/out/persistence`: `94.5%` (`69/73`)
+  - `account/adapter/in/web`: `97.6%` (`82/84`)
+  - Overall Total: `94.3%` (`2696/2858`)
+
+---
+
 ## Checkpoint 4 — Phase 4: Authentication & Authorization Module (`auth`)
 - **Git Tag**: `phase-4-auth` *(to be tagged on `main` after PR approval & merge)*
 - **Branch**: `feat/phase-4-auth` (implemented in `implement_auth_module` worktree)
@@ -115,6 +151,6 @@ git reset --hard phase-2-checkpoint
 
 ---
 
-## Next Up — Phase 5 (`feat/phase-5-ledger-account`)
-- Follow [DEVELOPMENT_WORKFLOW.md](./DEVELOPMENT_WORKFLOW.md) to branch a fresh worktree `feat/phase-5-ledger-account` from `main` after the Phase 4 PR is approved & merged on GitHub.
-- Implement the immutable double-entry `ledger` engine (`LedgerPostingService`, `ReconciliationService`), `account` cash wallet (`Deposit` / `Withdraw` with canonical pessimistic lock ordering and idempotency), and adopt the `CashAccountProvisioningPort` contract inside `account`.
+## Next Up — Phase 6 (`feat/phase-6-product`)
+- Follow [DEVELOPMENT_WORKFLOW.md](./DEVELOPMENT_WORKFLOW.md) to branch a fresh worktree `feat/phase-6-product` from `main` after the Phase 5 PR is approved & merged on GitHub.
+- Implement the `product` module (`Multi-Product Investment Catalog`, Flyway `V4` tables `investment_products` & `product_price_history`, Redis read-through price caching, public/authenticated catalog browsing, and admin NAV/price updates).

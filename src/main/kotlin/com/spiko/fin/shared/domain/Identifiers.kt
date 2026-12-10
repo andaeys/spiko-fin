@@ -9,7 +9,9 @@ import java.util.UUID
 @JvmInline
 value class UserId(
     val value: UUID,
-) {
+) : Comparable<UserId> {
+    override fun compareTo(other: UserId): Int = value.compareTo(other.value)
+
     override fun toString(): String = value.toString()
 
     companion object {

@@ -98,7 +98,8 @@ class LedgerImmutabilityTest : BaseIntegrationTest() {
 
     private fun insertLedgerPair(): Pair<UUID, UUID> {
         val transactionId = UuidV7.next()
-        val entryId = UuidV7.next()
+        val debitEntryId = UuidV7.next()
+        val creditEntryId = UuidV7.next()
         val referenceId = UuidV7.next()
 
         transactionTemplate.executeWithoutResult {
@@ -112,30 +113,50 @@ class LedgerImmutabilityTest : BaseIntegrationTest() {
                 referenceId,
                 TEST_DESCRIPTION,
             )
-            jdbcTemplate.update(
-                """
-                INSERT INTO ledger_entries (
-                    id,
-                    transaction_id,
-                    account_id,
-                    entry_type,
-                    amount,
-                    currency,
-                    balance_after
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """.trimIndent(),
-                entryId,
-                transactionId,
-                SYSTEM_CASH_CLEARING_ACCOUNT_ID,
-                "CREDIT",
-                TEST_AMOUNT,
-                "USD",
-                TEST_AMOUNT,
+            insertLedgerEntry(
+                entryId = debitEntryId,
+                transactionId = transactionId,
+                entryType = "DEBIT",
+                balanceAfter = ZERO_AMOUNT,
+            )
+            insertLedgerEntry(
+                entryId = creditEntryId,
+                transactionId = transactionId,
+                entryType = "CREDIT",
+                balanceAfter = TEST_AMOUNT,
             )
         }
 
-        return transactionId to entryId
+        return transactionId to creditEntryId
+    }
+
+    private fun insertLedgerEntry(
+        entryId: UUID,
+        transactionId: UUID,
+        entryType: String,
+        balanceAfter: BigDecimal,
+    ) {
+        jdbcTemplate.update(
+            """
+            INSERT INTO ledger_entries (
+                id,
+                transaction_id,
+                account_id,
+                entry_type,
+                amount,
+                currency,
+                balance_after
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """.trimIndent(),
+            entryId,
+            transactionId,
+            SYSTEM_CASH_CLEARING_ACCOUNT_ID,
+            entryType,
+            TEST_AMOUNT,
+            "USD",
+            balanceAfter,
+        )
     }
 
     private fun assertLedgerMutationRejected(action: () -> Unit) {
@@ -151,6 +172,7 @@ class LedgerImmutabilityTest : BaseIntegrationTest() {
         private val SYSTEM_CASH_CLEARING_ACCOUNT_ID: UUID =
             UUID.fromString("00000000-0000-7000-8000-000000000001")
         private val TEST_AMOUNT = BigDecimal("250.0000")
+        private val ZERO_AMOUNT = BigDecimal("0.0000")
         private const val TEST_DESCRIPTION = "Immutability trigger integration test"
     }
 }
