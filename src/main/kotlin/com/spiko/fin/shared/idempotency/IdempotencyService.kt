@@ -65,7 +65,7 @@ class IdempotencyService(
         responseType: Class<T>,
         block: () -> T,
     ): IdempotentResult<T> {
-        val validatedKey = validateIdempotencyKey(request.idempotencyKey)
+        val validatedKey = validateKey(request.idempotencyKey)
         val requestHash = requestHasher.hash(request.requestPayload)
         val now = clockProvider.now()
         val expiresAt = now.plus(request.ttl)
@@ -97,26 +97,6 @@ class IdempotencyService(
                 responseType = responseType,
             )
         }
-    }
-
-    private fun validateIdempotencyKey(rawKey: String?): String {
-        val normalized = rawKey?.trim()
-        if (normalized.isNullOrEmpty()) {
-            throw MissingHeaderException(HEADER_IDEMPOTENCY_KEY)
-        }
-        if (normalized.length > MAX_KEY_LENGTH) {
-            throw ValidationException(
-                message = "Header '$HEADER_IDEMPOTENCY_KEY' must not exceed $MAX_KEY_LENGTH characters.",
-                details =
-                    listOf(
-                        ErrorDetail(
-                            field = HEADER_IDEMPOTENCY_KEY,
-                            reason = "Length must be at most $MAX_KEY_LENGTH characters",
-                        ),
-                    ),
-            )
-        }
-        return normalized
     }
 
     private fun <T : Any> executeClaimed(
@@ -212,7 +192,28 @@ class IdempotencyService(
 
     companion object {
         const val HEADER_IDEMPOTENCY_KEY = "Idempotency-Key"
+        const val HEADER_IDEMPOTENCY_REPLAYED = "Idempotency-Replayed"
         const val MAX_KEY_LENGTH = 64
+
+        fun validateKey(rawKey: String?): String {
+            val normalized = rawKey?.trim()
+            if (normalized.isNullOrEmpty()) {
+                throw MissingHeaderException(HEADER_IDEMPOTENCY_KEY)
+            }
+            if (normalized.length > MAX_KEY_LENGTH) {
+                throw ValidationException(
+                    message = "Header '$HEADER_IDEMPOTENCY_KEY' must not exceed $MAX_KEY_LENGTH characters.",
+                    details =
+                        listOf(
+                            ErrorDetail(
+                                field = HEADER_IDEMPOTENCY_KEY,
+                                reason = "Length must be at most $MAX_KEY_LENGTH characters",
+                            ),
+                        ),
+                )
+            }
+            return normalized
+        }
     }
 }
 
