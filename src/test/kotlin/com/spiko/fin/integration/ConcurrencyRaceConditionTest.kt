@@ -82,7 +82,7 @@ class ConcurrencyRaceConditionTest : BaseIntegrationTest() {
             assertThat(status).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT)
             val json = objectMapper.readTree(body)
             assertThat(json.path("success").asBoolean()).isFalse()
-            assertThat(json.path("error").path("code").asText()).isEqualTo("INSUFFICIENT_FUNDS")
+            assertThat(json.path("error").path("code").asString()).isEqualTo("INSUFFICIENT_FUNDS")
         }
     }
 
@@ -122,8 +122,8 @@ class ConcurrencyRaceConditionTest : BaseIntegrationTest() {
             )
         assertThat(status).isEqualTo(HttpStatus.CREATED)
         val data = objectMapper.readTree(body).path("data")
-        return UUID.fromString(data.path("cashAccountId").asText()) to
-            data.path("tokens").path("accessToken").asText()
+        return UUID.fromString(data.path("cashAccountId").asString()) to
+            data.path("tokens").path("accessToken").asString()
     }
 
     private fun postJson(

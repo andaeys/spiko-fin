@@ -117,10 +117,10 @@ class CashWalletIntegrationTest : BaseIntegrationTest() {
         val res = getWithBearer("/api/v1/accounts/me", accessToken)
         assertThat(res.status).isEqualTo(HttpStatus.OK)
         val data = objectMapper.readTree(res.body).path("data")
-        assertThat(data.path("accountId").asText()).isEqualTo(accountId.toString())
-        assertThat(data.path("currency").asText()).isEqualTo("USD")
-        assertThat(data.path("balance").asText()).isEqualTo("0.0000")
-        assertThat(data.path("status").asText()).isEqualTo("ACTIVE")
+        assertThat(data.path("accountId").asString()).isEqualTo(accountId.toString())
+        assertThat(data.path("currency").asString()).isEqualTo("USD")
+        assertThat(data.path("balance").asString()).isEqualTo("0.0000")
+        assertThat(data.path("status").asString()).isEqualTo("ACTIVE")
     }
 
     private fun verifyDepositAndIdempotency(
@@ -133,7 +133,7 @@ class CashWalletIntegrationTest : BaseIntegrationTest() {
         assertThat(first.status).isEqualTo(HttpStatus.OK)
         assertThat(first.headers.getFirst(IdempotencyService.HEADER_IDEMPOTENCY_REPLAYED)).isNull()
         val firstData = objectMapper.readTree(first.body).path("data")
-        assertThat(firstData.path("balanceAfter").asText()).isEqualTo("1000.0000")
+        assertThat(firstData.path("balanceAfter").asString()).isEqualTo("1000.0000")
         assertThat(firstData.path("replayed").asBoolean()).isFalse()
 
         val replay = postJson("/api/v1/accounts/deposit", depositPayload, accessToken, depositKey)
@@ -141,7 +141,7 @@ class CashWalletIntegrationTest : BaseIntegrationTest() {
         assertThat(replay.headers.getFirst(IdempotencyService.HEADER_IDEMPOTENCY_REPLAYED)).isEqualTo("true")
         val replayData = objectMapper.readTree(replay.body).path("data")
         assertThat(replayData.path("replayed").asBoolean()).isTrue()
-        assertThat(replayData.path("transactionId").asText()).isEqualTo(firstData.path("transactionId").asText())
+        assertThat(replayData.path("transactionId").asString()).isEqualTo(firstData.path("transactionId").asString())
 
         assertThat(queryAccountBalance(accountId)).isEqualByComparingTo(BigDecimal("1000.0000"))
         assertThat(countAccountLedgerTransactions(accountId)).isEqualTo(1)
@@ -178,7 +178,7 @@ class CashWalletIntegrationTest : BaseIntegrationTest() {
             )
         assertThat(withdrawRes.status).isEqualTo(HttpStatus.OK)
         val withdrawData = objectMapper.readTree(withdrawRes.body).path("data")
-        assertThat(withdrawData.path("balanceAfter").asText()).isEqualTo("750.0000")
+        assertThat(withdrawData.path("balanceAfter").asString()).isEqualTo("750.0000")
 
         val overWithdrawRes =
             postJson(
@@ -225,20 +225,20 @@ class CashWalletIntegrationTest : BaseIntegrationTest() {
         val page0Data = objectMapper.readTree(page0Res.body).path("data")
         assertLedgerPageMeta(page0Data.path("pagination"), page = 0, hasNext = true, hasPrevious = false)
         val newestItem = page0Data.path("items").get(0)
-        assertThat(newestItem.path("referenceType").asText()).isEqualTo("WITHDRAW")
-        assertThat(newestItem.path("entryType").asText()).isEqualTo("DEBIT")
-        assertThat(newestItem.path("amount").asText()).isEqualTo("250.0000")
-        assertThat(newestItem.path("balanceAfter").asText()).isEqualTo("750.0000")
+        assertThat(newestItem.path("referenceType").asString()).isEqualTo("WITHDRAW")
+        assertThat(newestItem.path("entryType").asString()).isEqualTo("DEBIT")
+        assertThat(newestItem.path("amount").asString()).isEqualTo("250.0000")
+        assertThat(newestItem.path("balanceAfter").asString()).isEqualTo("750.0000")
 
         val page1Res = getWithBearer("/api/v1/ledger/me?page=1&size=1", accessToken)
         assertThat(page1Res.status).isEqualTo(HttpStatus.OK)
         val page1Data = objectMapper.readTree(page1Res.body).path("data")
         assertLedgerPageMeta(page1Data.path("pagination"), page = 1, hasNext = false, hasPrevious = true)
         val oldestItem = page1Data.path("items").get(0)
-        assertThat(oldestItem.path("referenceType").asText()).isEqualTo("DEPOSIT")
-        assertThat(oldestItem.path("entryType").asText()).isEqualTo("CREDIT")
-        assertThat(oldestItem.path("amount").asText()).isEqualTo("1000.0000")
-        assertThat(oldestItem.path("balanceAfter").asText()).isEqualTo("1000.0000")
+        assertThat(oldestItem.path("referenceType").asString()).isEqualTo("DEPOSIT")
+        assertThat(oldestItem.path("entryType").asString()).isEqualTo("CREDIT")
+        assertThat(oldestItem.path("amount").asString()).isEqualTo("1000.0000")
+        assertThat(oldestItem.path("balanceAfter").asString()).isEqualTo("1000.0000")
     }
 
     private fun assertLedgerPageMeta(
@@ -264,8 +264,8 @@ class CashWalletIntegrationTest : BaseIntegrationTest() {
         assertThat(res.status).isEqualTo(HttpStatus.CREATED)
         val data = objectMapper.readTree(res.body).path("data")
         return RegisteredWallet(
-            accountId = UUID.fromString(data.path("cashAccountId").asText()),
-            accessToken = data.path("tokens").path("accessToken").asText(),
+            accountId = UUID.fromString(data.path("cashAccountId").asString()),
+            accessToken = data.path("tokens").path("accessToken").asString(),
         )
     }
 
@@ -376,7 +376,7 @@ class CashWalletIntegrationTest : BaseIntegrationTest() {
     private fun textAt(
         root: JsonNode,
         vararg segments: String,
-    ): String = segments.fold(root) { node, seg -> node.path(seg) }.asText()
+    ): String = segments.fold(root) { node, seg -> node.path(seg) }.asString()
 
     private data class HttpResult(
         val status: HttpStatus,

@@ -23,19 +23,20 @@ This file records verified phase checkpoints on branch `main` so you can audit p
   - `adapter`: `CashAccountController` (`GET /api/v1/accounts/me`, `POST /api/v1/accounts/deposit`, `POST /api/v1/accounts/withdraw`), `CashAccountJpaEntity` (`@Version`), `CashAccountJpaRepository` (`ORDER BY a.id ASC` `PESSIMISTIC_WRITE`), and `CashAccountPersistenceAdapter`.
 
 ### Verification Snapshot
-- **Build & Automated Gates (`./gradlew clean check jacocoTestReport jacocoTestCoverageVerification bootJar`)**: `[PENDING_FINAL_RUN]`
-- **Tests**: `[PENDING_FINAL_RUN]`
+- **Build & Automated Gates (`./gradlew clean check jacocoTestReport jacocoTestCoverageVerification bootJar`)**: Passed (Ktlint 0, Detekt 0, ArchUnit 6/6, JUnit 5, Testcontainers, JaCoCo >= 90%, bootJar).
+- **Tests**: `178/178` passed (`0` failed, `0` skipped) — ArchUnit (`6`), Unit (`116`), WebMvc Slice (`31`), Testcontainers Integration (`25`).
 - **JaCoCo Line Coverage**:
-  - `shared/domain`: `[PENDING_FINAL_RUN]`
-  - `shared/persistence`: `[PENDING_FINAL_RUN]`
-  - `ledger/domain`: `[PENDING_FINAL_RUN]`
-  - `ledger/application/service`: `[PENDING_FINAL_RUN]`
-  - `ledger/adapter/out/persistence`: `[PENDING_FINAL_RUN]`
-  - `ledger/adapter/in/web`: `[PENDING_FINAL_RUN]`
-  - `account/domain`: `[PENDING_FINAL_RUN]`
-  - `account/application/service`: `[PENDING_FINAL_RUN]`
-  - `account/adapter/out/persistence`: `[PENDING_FINAL_RUN]`
-  - `account/adapter/in/web`: `[PENDING_FINAL_RUN]`
+  - `shared/domain`: `98.9%` (`375/379`)
+  - `shared/persistence`: `82.4%` (`14/17`)
+  - `ledger/domain`: `100.0%` (`134/134`)
+  - `ledger/application/service`: `100.0%` (`68/68`)
+  - `ledger/adapter/out/persistence`: `73.5%` (`122/166`)
+  - `ledger/adapter/in/web`: `100.0%` (`102/102`)
+  - `account/domain`: `100.0%` (`54/54`)
+  - `account/application/service`: `97.9%` (`238/243`)
+  - `account/adapter/out/persistence`: `94.5%` (`69/73`)
+  - `account/adapter/in/web`: `97.6%` (`82/84`)
+  - Overall Total: `94.3%` (`2696/2858`)
 
 ---
 
