@@ -57,13 +57,13 @@ class ProductService(
     @Transactional(readOnly = true)
     override fun listProducts(query: ListProductsQuery): ProductPage {
         validatePagination(page = query.page, size = query.size, maxSize = ListProductsQuery.MAX_SIZE)
+        val epoch = productCachePort.captureCatalogEpoch()
         val cached =
-            productCachePort.getProductPage(
-                productType = query.productType,
-                status = query.status,
-                page = query.page,
-                size = query.size,
-            )
+            if (epoch != null) {
+                productCachePort.getProductPage(query = query, epoch = epoch)
+            } else {
+                null
+            }
         if (cached != null) {
             return cached
         }
@@ -74,13 +74,9 @@ class ProductService(
                 page = query.page,
                 size = query.size,
             )
-        productCachePort.putProductPage(
-            productType = query.productType,
-            status = query.status,
-            page = query.page,
-            size = query.size,
-            result = page,
-        )
+        if (epoch != null) {
+            productCachePort.putProductPage(query = query, result = page, epoch = epoch)
+        }
         return page
     }
 
@@ -114,12 +110,13 @@ class ProductService(
     override fun getPriceHistory(query: GetPriceHistoryQuery): ProductPricePage {
         validatePagination(page = query.page, size = query.size, maxSize = GetPriceHistoryQuery.MAX_SIZE)
         getProduct(query.productId)
+        val epoch = productCachePort.capturePriceHistoryEpoch(query.productId)
         val cached =
-            productCachePort.getPriceHistory(
-                productId = query.productId,
-                page = query.page,
-                size = query.size,
-            )
+            if (epoch != null) {
+                productCachePort.getPriceHistory(query = query, epoch = epoch)
+            } else {
+                null
+            }
         if (cached != null) {
             return cached
         }
@@ -129,12 +126,9 @@ class ProductService(
                 page = query.page,
                 size = query.size,
             )
-        productCachePort.putPriceHistory(
-            productId = query.productId,
-            page = query.page,
-            size = query.size,
-            result = history,
-        )
+        if (epoch != null) {
+            productCachePort.putPriceHistory(query = query, result = history, epoch = epoch)
+        }
         return history
     }
 

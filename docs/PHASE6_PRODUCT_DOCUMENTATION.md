@@ -218,12 +218,14 @@ Product catalog listings, product details, and historical price pages are read-h
 ### 4.2 Design Guarantees
 
 1. **Zero `KEYS` / `SCAN` Commands**: Every invalidation runs in strict O(1) time using `DEL` (single item key) and `INCR` (epoch rotation). Redis's single-threaded event loop is never blocked by wildcard scans regardless of page/filter cardinality.
-2. **Post-Commit Deferral (`afterCommit()`)**: When `TransactionSynchronizationManager.isSynchronizationActive()` is `true`, `evictCatalog()` and `evictProductAndPrices(productId)` register a `TransactionSynchronization` callback so `DEL` and `INCR` execute **only inside `afterCommit()`**.
+2. **Pre-Read Epoch Capture (Stale-Fill Race Prevention)**: `ProductService.listProducts` and `ProductService.getPriceHistory` capture the current epoch (`captureCatalogEpoch()` / `capturePriceHistoryEpoch(productId)`) **before** reading Redis and **before** querying PostgreSQL, then pass that exact captured epoch into `get*` and `put*`. If a concurrent writer commits and runs `afterCommit()` `INCR` between the reader's DB select and `put*`, the stale snapshot lands harmlessly under the superseded old epoch key (expiring naturally via TTL) and never pollutes the new epoch. If epoch capture fails (`null`), both cache read and write are bypassed for that request.
+   - **Bounded Item-Key Window**: The single-item detail key (`spiko:cache:product-catalog:item:{productId}`) uses direct `DEL` without an epoch suffix, so a concurrent cache-miss read racing with a writer's `DEL` has a bounded stale-repopulation window of at most `60s` (its TTL).
+3. **Post-Commit Deferral (`afterCommit()`)**: When `TransactionSynchronizationManager.isSynchronizationActive()` is `true`, `evictCatalog()` and `evictProductAndPrices(productId)` register a `TransactionSynchronization` callback so `DEL` and `INCR` execute **only inside `afterCommit()`**.
    - Prevents concurrent readers from repopulating Redis with pre-commit stale data while the DB transaction is still open.
    - Guarantees rolled-back transactions (`afterCompletion(STATUS_ROLLED_BACK)`) perform **zero** Redis evictions.
    - Outside a transaction (e.g., direct unit calls without synchronization), invalidations execute immediately.
-3. **Jackson 3 Safe Flat DTOs**: All cached payloads (`RedisProductCacheAdapter` and `ProductService.CachedCreatedProductReceipt` for idempotency) use flat primitive types (`UUID`, `String`, `BigDecimal`, `Int`, `Long`, `Instant`, `Boolean`, `List`) with public constructors — avoiding `Money`, `@JvmInline value class` (`ProductId`), or custom wrapper deserialization hazards while preserving exact `BigDecimal` scale-8 / scale-4 precision.
-4. **Fail-Open Outage Resilience**: Every Redis read, write, `DEL`, and `INCR` catches `DataAccessException` and `tools.jackson.core.JacksonException`, logs a warning, and returns `null` (cache miss) or no-ops (write/evict). Corrupted JSON entries or Redis outages degrade cleanly to PostgreSQL 17 with zero HTTP `500` errors.
+4. **Jackson 3 Safe Flat DTOs**: All cached payloads (`RedisProductCacheAdapter` and `ProductService.CachedCreatedProductReceipt` for idempotency) use flat primitive types (`UUID`, `String`, `BigDecimal`, `Int`, `Long`, `Instant`, `Boolean`, `List`) with public constructors — avoiding `Money`, `@JvmInline value class` (`ProductId`), or custom wrapper deserialization hazards while preserving exact `BigDecimal` scale-8 / scale-4 precision.
+5. **Fail-Open Outage & Schema-Drift Resilience**: Every Redis read (including both JSON deserialization **and** `.toDomain()` mapping inside `readCached`), write, `DEL`, and `INCR` catches `DataAccessException`, `tools.jackson.core.JacksonException`, `IllegalArgumentException` (e.g., unknown enum constants during rolling deployments), and `DomainException` (domain invariant failures on stale/corrupted payloads), logs a warning, and returns `null` (cache miss) or no-ops (write/evict). Corrupted payloads or Redis outages degrade cleanly to PostgreSQL 17 with zero HTTP `500` errors.
 
 ### 4.3 Read-Through & Post-Commit Invalidation Sequence
 
@@ -247,20 +249,28 @@ sequenceDiagram
     Cache->>Redis: INCR spiko:cache:product-prices:epoch:{productId} (O(1))
     Note over Redis: Zero KEYS/SCAN; old v{n-1} pages expire naturally (60s / 30s TTL)
 
-    Note over Reader,Redis: Read Path — Cache Miss & Fail-Open Safety
-    Reader->>Svc: listProducts(productType, status, page, size)
-    Svc->>Cache: getProductPage(...)
-    Cache->>Redis: GET catalog epoch -> GET list:v{epoch}:...
-    alt Redis healthy & cache hit
-        Redis-->>Cache: Flat JSON DTO
+    Note over Reader,Redis: Read Path — Pre-Read Epoch Capture & Fail-Open Safety
+    Reader->>Svc: listProducts(query)
+    Svc->>Cache: captureCatalogEpoch()
+    Cache->>Redis: GET spiko:cache:product-catalog:epoch
+    Redis-->>Cache: epoch (or null on DataAccessException)
+    alt epoch != null
+        Svc->>Cache: getProductPage(query, epoch)
+        Cache->>Redis: GET list:v{epoch}:...
+    end
+    alt Redis healthy & cache hit & valid domain mapping
+        Redis-->>Cache: Flat JSON DTO -> toDomain()
         Cache-->>Svc: ProductPage (reconstructed domain)
-    else Cache miss OR DataAccessException / JacksonException (fail-open)
-        Redis-->>Cache: nil (or outage warning logged)
+    else Cache miss OR DataAccessException / JacksonException / IllegalArgumentException / DomainException
+        Redis-->>Cache: nil (or outage / drift warning logged)
         Cache-->>Svc: null
         Svc->>PG: findFiltered(...) ordered by code ASC
         PG-->>Svc: ProductPage
-        Svc->>Cache: putProductPage(...) (TTL 60s, flat DTO)
-        Cache->>Redis: SETEX list:v{epoch}:... 60s JSON (errors swallowed)
+        alt epoch != null
+            Svc->>Cache: putProductPage(query, page, epoch)
+            Note over Cache: Writes strictly under pre-read epoch (never re-reads)
+            Cache->>Redis: SETEX list:v{epoch}:... 60s JSON (errors swallowed)
+        end
     end
     Svc-->>Reader: 200 OK (plain-string BigDecimal JSON)
 ```

@@ -147,43 +147,60 @@ data class ProductPricePointResponse(
 
 internal fun ProductPage.toPageResponse(
     responseWriter: ApiErrorResponseWriter,
-): ResponseEntity<ApiResponse<PageResponse<ProductResponse>>> {
-    val paginationMeta =
-        PaginationMeta(
-            page = page,
-            size = size,
-            totalElements = totalElements,
-            totalPages = totalPages,
-            hasNext = hasNext,
-            hasPrevious = hasPrevious,
-        )
-    return ResponseEntity.ok(
-        ApiResponse.ok(
-            data = PageResponse(items = items.map(ProductResponse::from), pagination = paginationMeta),
-            meta = responseWriter.buildMeta(pagination = paginationMeta),
-        ),
+): ResponseEntity<ApiResponse<PageResponse<ProductResponse>>> =
+    buildPageResponse(
+        items = items.map(ProductResponse::from),
+        paginationMeta =
+            buildPaginationMeta(
+                page = page,
+                size = size,
+                totalElements = totalElements,
+                totalPages = totalPages,
+            ),
+        responseWriter = responseWriter,
     )
-}
 
 internal fun ProductPricePage.toPageResponse(
     responseWriter: ApiErrorResponseWriter,
-): ResponseEntity<ApiResponse<PageResponse<ProductPricePointResponse>>> {
-    val paginationMeta =
-        PaginationMeta(
-            page = page,
-            size = size,
-            totalElements = totalElements,
-            totalPages = totalPages,
-            hasNext = hasNext,
-            hasPrevious = hasPrevious,
-        )
-    return ResponseEntity.ok(
+): ResponseEntity<ApiResponse<PageResponse<ProductPricePointResponse>>> =
+    buildPageResponse(
+        items = items.map(ProductPricePointResponse::from),
+        paginationMeta =
+            buildPaginationMeta(
+                page = page,
+                size = size,
+                totalElements = totalElements,
+                totalPages = totalPages,
+            ),
+        responseWriter = responseWriter,
+    )
+
+private fun <T> buildPageResponse(
+    items: List<T>,
+    paginationMeta: PaginationMeta,
+    responseWriter: ApiErrorResponseWriter,
+): ResponseEntity<ApiResponse<PageResponse<T>>> =
+    ResponseEntity.ok(
         ApiResponse.ok(
-            data = PageResponse(items = items.map(ProductPricePointResponse::from), pagination = paginationMeta),
+            data = PageResponse(items = items, pagination = paginationMeta),
             meta = responseWriter.buildMeta(pagination = paginationMeta),
         ),
     )
-}
+
+private fun buildPaginationMeta(
+    page: Int,
+    size: Int,
+    totalElements: Long,
+    totalPages: Int,
+): PaginationMeta =
+    PaginationMeta(
+        page = page,
+        size = size,
+        totalElements = totalElements,
+        totalPages = totalPages,
+        hasNext = page + 1 < totalPages,
+        hasPrevious = page > 0,
+    )
 
 internal fun <T : Any> requireField(
     value: T?,

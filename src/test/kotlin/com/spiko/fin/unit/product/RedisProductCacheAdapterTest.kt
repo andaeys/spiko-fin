@@ -1,6 +1,8 @@
 package com.spiko.fin.unit.product
 
 import com.spiko.fin.product.adapter.out.redis.RedisProductCacheAdapter
+import com.spiko.fin.product.application.port.`in`.GetPriceHistoryQuery
+import com.spiko.fin.product.application.port.`in`.ListProductsQuery
 import com.spiko.fin.product.application.port.`in`.ProductPage
 import com.spiko.fin.product.application.port.`in`.ProductPricePage
 import com.spiko.fin.product.domain.InvestmentProduct
@@ -89,7 +91,7 @@ class RedisProductCacheAdapterTest {
     }
 
     @Test
-    fun `catalog page cache uses epoch rotation and handles ALL filters`() {
+    fun `catalog page cache uses captured epoch rotation and handles ALL filters`() {
         val epochKey = "spiko:cache:product-catalog:epoch"
         val v0Key = "spiko:cache:product-catalog:list:v0:ALL:ACTIVE:0:20"
         val v1Key = "spiko:cache:product-catalog:list:v1:ALL:ACTIVE:0:20"
@@ -110,19 +112,79 @@ class RedisProductCacheAdapterTest {
                 hasNext = false,
                 hasPrevious = false,
             )
+        val allActiveQuery = ListProductsQuery(productType = null, status = ProductStatus.ACTIVE, page = 0, size = 20)
+        val moneyMarketQuery =
+            ListProductsQuery(
+                productType = ProductType.MONEY_MARKET,
+                status = ProductStatus.ACTIVE,
+                page = 0,
+                size = 20,
+            )
 
-        assertThat(adapter.getProductPage(null, ProductStatus.ACTIVE, 0, 20)).isNull()
+        val initialEpoch = checkNotNull(adapter.captureCatalogEpoch())
+        assertThat(initialEpoch).isEqualTo("0")
+        assertThat(adapter.getProductPage(allActiveQuery, initialEpoch)).isNull()
 
-        adapter.putProductPage(null, ProductStatus.ACTIVE, 0, 20, page)
+        adapter.putProductPage(allActiveQuery, page, initialEpoch)
         assertThat(stored).containsKey(v0Key)
-        assertThat(adapter.getProductPage(null, ProductStatus.ACTIVE, 0, 20)).isEqualTo(page)
+        assertThat(adapter.getProductPage(allActiveQuery, initialEpoch)).isEqualTo(page)
 
         stored[epochKey] = "1"
-        assertThat(adapter.getProductPage(null, ProductStatus.ACTIVE, 0, 20)).isNull()
+        val nextEpoch = checkNotNull(adapter.captureCatalogEpoch())
+        assertThat(nextEpoch).isEqualTo("1")
+        assertThat(adapter.getProductPage(allActiveQuery, nextEpoch)).isNull()
 
-        adapter.putProductPage(ProductType.MONEY_MARKET, ProductStatus.ACTIVE, 0, 20, page)
+        adapter.putProductPage(moneyMarketQuery, page, nextEpoch)
         assertThat(stored).containsKey("spiko:cache:product-catalog:list:v1:MONEY_MARKET:ACTIVE:0:20")
         assertThat(stored).doesNotContainKey(v1Key)
+    }
+
+    @Test
+    fun `putProductPage and putPriceHistory write under pre-captured epoch even after epoch increments`() {
+        val catalogEpochKey = "spiko:cache:product-catalog:epoch"
+        val priceEpochKey = "spiko:cache:product-prices:epoch:${productId.value}"
+        val stored = mutableMapOf<String, String>()
+
+        every { valueOps.get(any<String>()) } answers { stored[firstArg<String>()] }
+        every { valueOps.set(any<String>(), any<String>(), any<Duration>()) } answers {
+            stored[firstArg<String>()] = secondArg<String>()
+        }
+
+        val catalogQuery = ListProductsQuery(productType = null, status = ProductStatus.ACTIVE, page = 0, size = 20)
+        val priceQuery = GetPriceHistoryQuery(productId = productId, page = 0, size = 20)
+        val page =
+            ProductPage(
+                items = listOf(sampleProduct),
+                page = 0,
+                size = 20,
+                totalElements = 1L,
+                totalPages = 1,
+                hasNext = false,
+                hasPrevious = false,
+            )
+        val pricePage =
+            ProductPricePage(
+                items = listOf(samplePricePoint),
+                page = 0,
+                size = 20,
+                totalElements = 1L,
+                totalPages = 1,
+                hasNext = false,
+                hasPrevious = false,
+            )
+
+        val capturedCatalogEpoch = checkNotNull(adapter.captureCatalogEpoch())
+        val capturedPriceEpoch = checkNotNull(adapter.capturePriceHistoryEpoch(productId))
+        stored[catalogEpochKey] = "1"
+        stored[priceEpochKey] = "1"
+
+        adapter.putProductPage(catalogQuery, page, capturedCatalogEpoch)
+        adapter.putPriceHistory(priceQuery, pricePage, capturedPriceEpoch)
+
+        assertThat(stored).containsKey("spiko:cache:product-catalog:list:v0:ALL:ACTIVE:0:20")
+        assertThat(stored).doesNotContainKey("spiko:cache:product-catalog:list:v1:ALL:ACTIVE:0:20")
+        assertThat(stored).containsKey("spiko:cache:product-prices:list:v0:${productId.value}:0:20")
+        assertThat(stored).doesNotContainKey("spiko:cache:product-prices:list:v1:${productId.value}:0:20")
     }
 
     @Test
@@ -145,15 +207,18 @@ class RedisProductCacheAdapterTest {
                 hasNext = false,
                 hasPrevious = false,
             )
+        val query = GetPriceHistoryQuery(productId = productId, page = 0, size = 20)
 
-        assertThat(adapter.getPriceHistory(productId, 0, 20)).isNull()
+        val initialEpoch = checkNotNull(adapter.capturePriceHistoryEpoch(productId))
+        assertThat(initialEpoch).isEqualTo("0")
+        assertThat(adapter.getPriceHistory(query, initialEpoch)).isNull()
 
-        adapter.putPriceHistory(productId, 0, 20, pricePage)
+        adapter.putPriceHistory(query, pricePage, initialEpoch)
         assertThat(stored).containsKey("spiko:cache:product-prices:list:v0:${productId.value}:0:20")
-        val loaded = adapter.getPriceHistory(productId, 0, 20)
+        val loaded = checkNotNull(adapter.getPriceHistory(query, initialEpoch))
         assertThat(loaded).isEqualTo(pricePage)
         assertThat(
-            loaded!!
+            loaded
                 .items
                 .single()
                 .navPrice
@@ -161,7 +226,9 @@ class RedisProductCacheAdapterTest {
         ).isEqualTo(8)
 
         stored[epochKey] = "2"
-        assertThat(adapter.getPriceHistory(productId, 0, 20)).isNull()
+        val nextEpoch = checkNotNull(adapter.capturePriceHistoryEpoch(productId))
+        assertThat(nextEpoch).isEqualTo("2")
+        assertThat(adapter.getPriceHistory(query, nextEpoch)).isNull()
     }
 
     @Test
@@ -210,8 +277,10 @@ class RedisProductCacheAdapterTest {
         every { redisTemplate.delete(any<String>()) } throws QueryTimeoutException("Redis down")
 
         assertThat(adapter.getProduct(productId)).isNull()
-        assertThat(adapter.getProductPage(null, null, 0, 20)).isNull()
-        assertThat(adapter.getPriceHistory(productId, 0, 20)).isNull()
+        assertThat(adapter.captureCatalogEpoch()).isNull()
+        assertThat(adapter.capturePriceHistoryEpoch(productId)).isNull()
+        assertThat(adapter.getProductPage(ListProductsQuery(), "0")).isNull()
+        assertThat(adapter.getPriceHistory(GetPriceHistoryQuery(productId), "0")).isNull()
 
         assertThatCode { adapter.putProduct(sampleProduct) }.doesNotThrowAnyException()
         assertThatCode { adapter.evictCatalog() }.doesNotThrowAnyException()
@@ -221,6 +290,52 @@ class RedisProductCacheAdapterTest {
     @Test
     fun `fails open and returns null when cached JSON is corrupted`() {
         every { valueOps.get("spiko:cache:product-catalog:item:${productId.value}") } returns "{not-valid-json"
+
+        assertThat(adapter.getProduct(productId)).isNull()
+    }
+
+    @Test
+    fun `fails open and returns null when cached payload contains unknown enum constant`() {
+        val unknownEnumPayload =
+            """
+            {
+              "id": "${productId.value}",
+              "code": "SPIKO-MMF-USD",
+              "name": "Spiko USD Money Market Fund",
+              "productType": "REMOVED_TYPE",
+              "currency": "USD",
+              "currentNav": 100.25000000,
+              "minInvestmentAmount": 10.5000,
+              "feeBps": 10,
+              "status": "ACTIVE",
+              "version": 3,
+              "updatedAt": "2026-12-31T01:00:00Z"
+            }
+            """.trimIndent()
+        every { valueOps.get("spiko:cache:product-catalog:item:${productId.value}") } returns unknownEnumPayload
+
+        assertThat(adapter.getProduct(productId)).isNull()
+    }
+
+    @Test
+    fun `fails open and returns null when cached payload violates domain invariant`() {
+        val invalidNavPayload =
+            """
+            {
+              "id": "${productId.value}",
+              "code": "SPIKO-MMF-USD",
+              "name": "Spiko USD Money Market Fund",
+              "productType": "MONEY_MARKET",
+              "currency": "USD",
+              "currentNav": 0.00000000,
+              "minInvestmentAmount": 10.5000,
+              "feeBps": 10,
+              "status": "ACTIVE",
+              "version": 3,
+              "updatedAt": "2026-12-31T01:00:00Z"
+            }
+            """.trimIndent()
+        every { valueOps.get("spiko:cache:product-catalog:item:${productId.value}") } returns invalidNavPayload
 
         assertThat(adapter.getProduct(productId)).isNull()
     }
