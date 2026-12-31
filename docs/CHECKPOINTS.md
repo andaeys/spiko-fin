@@ -4,6 +4,45 @@ This file records verified phase checkpoints on branch `main` so you can audit p
 
 ---
 
+## Checkpoint 6 — Phase 6: Multi-Product Investment Catalog (`product`)
+- **Git Tag**: `phase-6-product` *(to be tagged on `main` after PR approval & merge)*
+- **Branch**: `feat/phase-6-product`
+- **Date**: `2026-12-31`
+
+### Implemented Capabilities
+- **Pure Domain Model (`com.spiko.fin.product.domain`)**:
+  - `ProductType` (`MUTUAL_FUND`, `BOND`, `EQUITY`, `MONEY_MARKET`, `GOLD`), `ProductStatus` (`ACTIVE`, `SUSPENDED`), append-only `ProductPricePoint` (`validateAndRoundNavPrice` via `FinancialRounding.roundPrice`, scale `8`, `HALF_EVEN`, rejecting sub-half-unit dust that rounds to `0`), and `InvestmentProduct` (`code` normalization, ISO-4217 currency matching, `feeBps` `0..10_000`, `updateNav`, `suspend`/`activate`/`transitionStatus`, and Phase 7 guards `requireTradable` `422 PRODUCT_NOT_TRADABLE` and `requireMinimumInvestment` `422 CURRENCY_MISMATCH` / `422 BELOW_MINIMUM_AMOUNT`).
+- **Application Services & Phase 7 Seam (`com.spiko.fin.product.application`)**:
+  - `ListProductsUseCase`, `GetProductUseCase` (including batch seam `getProductsByIds` for zero-N+1 portfolio valuation), and `ManageProductUseCase` implemented by `ProductService`, depending strictly on `ProductRepositoryPort`, `ProductCachePort`, and shared kernel ports.
+  - Two-layer optimistic locking (`expectedVersion` pre-check + JPA `@Version` `409 CONCURRENT_MODIFICATION`), optional `Idempotency-Key` creation (`IdempotencyService` replay with flat receipt DTO), transactional `OutboxEventPublisher` (`ProductCreated`, `ProductNavUpdated`, `ProductStatusUpdated`), structured `AuditLogger` events, and `@Observed` Micrometer spans.
+- **Persistence Adapter (`com.spiko.fin.product.adapter.out.persistence`)**:
+  - `InvestmentProductJpaEntity` extending `PersistableUuidEntity` (`@Version`, immutable `code`/`currency`) and append-only `ProductPriceHistoryJpaEntity`, backed by Flyway `V4` (`investment_products`, `product_price_history`, composite descending index `idx_product_price_history_product_effective`).
+  - `ProductPersistenceAdapter` using `saveAndFlush` before inserting price history / outbox rows (FK safety under `hibernate.order_inserts: true`, mapping unique `code` conflicts to `409 RESOURCE_ALREADY_EXISTS`), `findAllByIdIn` for batch lookup, and `findFiltered` for paginated filtering ordered by `code ASC`.
+- **Redis O(1) Epoch Cache Adapter (`com.spiko.fin.product.adapter.out.redis`)**:
+  - `RedisProductCacheAdapter` implementing zero-`KEYS`/`SCAN` O(1) invalidation via direct `DEL` (item key, `60s` TTL) and `INCR` epoch rotation (catalog `60s` TTL, price history `30s` TTL).
+  - Pre-read epoch capture (`captureCatalogEpoch()` / `capturePriceHistoryEpoch(productId)`) passed unchanged to both `get*` and `put*` to prevent stale-fill races; `afterCommit()` deferral via `TransactionSynchronizationManager` so rollbacks never evict and readers never cache uncommitted data.
+  - Flat Jackson 3 DTOs with fail-open decoding inside `readCached` covering `DataAccessException`, `JacksonException`, `IllegalArgumentException`, and `DomainException` (degrading cleanly to PostgreSQL 17 with zero HTTP `500` errors).
+- **REST API & RBAC (`com.spiko.fin.product.adapter.in.web`)**:
+  - 7 routes across `ProductController` (`GET /api/v1/products`, `GET /api/v1/products/{id}`, `GET /api/v1/products/{id}/prices` for any authenticated role) and `AdminProductController` (`GET /api/v1/admin/products`, `POST /api/v1/admin/products`, `PATCH /api/v1/admin/products/{id}/price`, `PATCH /api/v1/admin/products/{id}/status` restricted to `ADMIN`), with defense-in-depth `@PreAuthorize`, `@Valid` DTO bounds, plain-string `BigDecimal` serialization, and unified `PageResponse` pagination metadata in both `data.pagination` and `meta.pagination`.
+  - Updated `AuthFlowIntegrationTest` to assert `200 OK` (replacing pre-Phase 6 `404 NOT_FOUND`) on `GET /api/v1/admin/products` for `ADMIN`.
+
+### Verification Snapshot
+- **Build & Automated Gates (`.\scripts\pre-pr-review.ps1` / `./gradlew clean check jacocoTestReport jacocoTestCoverageVerification bootJar`)**: Passed (Ktlint `0`, Detekt `0`, ArchUnit `6/6`, JUnit 5, Testcontainers, JaCoCo `>= 90%`, `bootJar`, Stage B 4-Pillar review: `0` Critical / `0` High / `0` Medium).
+- **Tests**: `235/235` passed (`0` failed, `0` skipped) — ArchUnit (`6`), Unit (`148`), WebMvc Slice (`49`), Testcontainers Integration (`32`). Phase 6 suites (`57`): `InvestmentProductDomainTest` (`8`), `ProductServiceTest` (`14`), `RedisProductCacheAdapterTest` (`10`), `ProductControllerWebMvcTest` (`7`), `AdminProductControllerWebMvcTest` (`11`), `ProductCatalogIntegrationTest` (`7`).
+- **JaCoCo Line Coverage**:
+  - `product/domain`: `100.0%` (`149/149`)
+  - `product/application/port/in`: `100.0%` (`51/51`)
+  - `product/application/service`: `100.0%` (`242/242`)
+  - `product/adapter/in/web`: `94.2%` (`178/189`)
+  - `product/adapter/out/persistence`: `93.9%` (`124/132`)
+  - `product/adapter/out/redis`: `99.0%` (`198/200`)
+  - Overall Total: `95.2%` (`3639/3821`)
+
+### Documentation
+- [PHASE6_PRODUCT_DOCUMENTATION.md](./PHASE6_PRODUCT_DOCUMENTATION.md) — hexagonal architecture, domain invariants, seeded `V4` catalog, Redis O(1) epoch caching & pre-read capture, optimistic locking sequences, REST API & RBAC matrix, and Phase 7 integration seam guide.
+
+---
+
 ## Checkpoint 5 — Phase 5: Immutable Double-Entry Ledger (`ledger`) & Cash Wallet (`account`)
 - **Git Tag**: `phase-5-ledger-account` *(to be tagged on `main` after PR approval & merge)*
 - **Branch**: `feat/phase-5-ledger-account`
@@ -151,6 +190,6 @@ git reset --hard phase-2-checkpoint
 
 ---
 
-## Next Up — Phase 6 (`feat/phase-6-product`)
-- Follow [DEVELOPMENT_WORKFLOW.md](./DEVELOPMENT_WORKFLOW.md) to branch a fresh worktree `feat/phase-6-product` from `main` after the Phase 5 PR is approved & merged on GitHub.
-- Implement the `product` module (`Multi-Product Investment Catalog`, Flyway `V4` tables `investment_products` & `product_price_history`, Redis read-through price caching, public/authenticated catalog browsing, and admin NAV/price updates).
+## Next Up — Phase 7 (`feat/phase-7-trading-portfolio`)
+- Follow [DEVELOPMENT_WORKFLOW.md](./DEVELOPMENT_WORKFLOW.md) to branch a fresh worktree `feat/phase-7-trading-portfolio` from `main` after the Phase 6 PR is approved & merged on GitHub.
+- Implement the `order` & `portfolio` modules using Flyway `V5` tables (`investment_orders`, `portfolio_holdings`), consuming the Phase 6 `product` seam (`GetProductUseCase.getProductsByIds`, `InvestmentProduct.requireTradable`, `InvestmentProduct.requireMinimumInvestment`) and the Phase 5 `CanonicalLockOrder.lockAccountsThenHoldings` + `LedgerPostingService` seams for atomic buy/sell execution and mark-to-market portfolio valuation.

@@ -202,7 +202,7 @@ class AuthFlowIntegrationTest : BaseIntegrationTest() {
         assertThat(audReconcileStatus).isEqualTo(HttpStatus.OK)
 
         val (adminProductsStatus, _) = getWithBearer("/api/v1/admin/products", adminToken)
-        assertThat(adminProductsStatus).isEqualTo(HttpStatus.NOT_FOUND)
+        assertThat(adminProductsStatus).isEqualTo(HttpStatus.OK)
 
         val (malformedStatus, malformedBody) = getWithBearer("/api/v1/auth/me", "invalid.jwt.token")
         assertThat(malformedStatus).isEqualTo(HttpStatus.UNAUTHORIZED)
