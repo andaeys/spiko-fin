@@ -74,6 +74,13 @@ class ProductCatalogIntegrationTest : BaseIntegrationTest() {
                     *args,
                 )
             }
+            jdbcTemplate.update(
+                """
+                DELETE FROM idempotency_keys
+                WHERE user_id IN (SELECT id FROM users WHERE email LIKE ?)
+                """.trimIndent(),
+                TEST_USER_EMAIL_PATTERN,
+            )
         }
         deleteRedisKeys("spiko:cache:product-*")
     }
@@ -625,6 +632,7 @@ class ProductCatalogIntegrationTest : BaseIntegrationTest() {
     companion object {
         private const val DEFAULT_PASSWORD = "StrongPassword123!"
         private const val TEST_CODE_PREFIX = "IT-PROD-"
+        private const val TEST_USER_EMAIL_PATTERN = "prod-%@spiko.fin"
         private const val CONCURRENT_RACE_THREADS = 5
         private const val ITEM_CACHE_PREFIX = "spiko:cache:product-catalog:item:"
         private const val CATALOG_EPOCH_KEY = "spiko:cache:product-catalog:epoch"

@@ -72,25 +72,44 @@ class ProductServiceTest {
 
     @Test
     fun `listProducts returns cached page on hit without hitting repository`() {
+        val query = ListProductsQuery(productType = ProductType.BOND)
         val page = productPage(listOf(sampleProduct()))
-        every { productCachePort.getProductPage(ProductType.BOND, ProductStatus.ACTIVE, 0, 20) } returns page
+        every { productCachePort.captureCatalogEpoch() } returns "3"
+        every { productCachePort.getProductPage(query, "3") } returns page
 
-        val result = service.listProducts(ListProductsQuery(productType = ProductType.BOND))
+        val result = service.listProducts(query)
 
         assertThat(result).isEqualTo(page)
         verify(exactly = 0) { productRepositoryPort.findAll(any(), any(), any(), any()) }
     }
 
     @Test
-    fun `listProducts queries repository and populates cache on miss`() {
+    fun `listProducts captures epoch before DB read and populates cache with that exact epoch`() {
+        val query = ListProductsQuery(page = 1, size = 10)
         val page = productPage(listOf(sampleProduct()))
-        every { productCachePort.getProductPage(null, ProductStatus.ACTIVE, 1, 10) } returns null
+        every { productCachePort.captureCatalogEpoch() } returns "7"
+        every { productCachePort.getProductPage(query, "7") } returns null
         every { productRepositoryPort.findAll(null, ProductStatus.ACTIVE, 1, 10) } returns page
 
-        val result = service.listProducts(ListProductsQuery(page = 1, size = 10))
+        val result = service.listProducts(query)
 
         assertThat(result).isEqualTo(page)
-        verify(exactly = 1) { productCachePort.putProductPage(null, ProductStatus.ACTIVE, 1, 10, page) }
+        verify(exactly = 1) { productCachePort.captureCatalogEpoch() }
+        verify(exactly = 1) { productCachePort.putProductPage(query, page, "7") }
+    }
+
+    @Test
+    fun `listProducts bypasses cache read and write when epoch capture returns null`() {
+        val query = ListProductsQuery(page = 0, size = 20)
+        val page = productPage(listOf(sampleProduct()))
+        every { productCachePort.captureCatalogEpoch() } returns null
+        every { productRepositoryPort.findAll(null, ProductStatus.ACTIVE, 0, 20) } returns page
+
+        val result = service.listProducts(query)
+
+        assertThat(result).isEqualTo(page)
+        verify(exactly = 0) { productCachePort.getProductPage(any(), any()) }
+        verify(exactly = 0) { productCachePort.putProductPage(any(), any(), any()) }
     }
 
     @Test
@@ -166,15 +185,22 @@ class ProductServiceTest {
             .isInstanceOf(ResourceNotFoundException::class.java)
         verify(exactly = 0) { productRepositoryPort.findPriceHistory(missingId, any(), any()) }
 
+        val historyQuery = GetPriceHistoryQuery(product.id)
         every { productCachePort.getProduct(product.id) } returns product
-        every { productCachePort.getPriceHistory(product.id, 0, 20) } returns history
-        assertThat(service.getPriceHistory(GetPriceHistoryQuery(product.id))).isEqualTo(history)
+        every { productCachePort.capturePriceHistoryEpoch(product.id) } returns "5"
+        every { productCachePort.getPriceHistory(historyQuery, "5") } returns history
+        assertThat(service.getPriceHistory(historyQuery)).isEqualTo(history)
         verify(exactly = 0) { productRepositoryPort.findPriceHistory(product.id, 0, 20) }
 
-        every { productCachePort.getPriceHistory(product.id, 0, 20) } returns null
+        every { productCachePort.getPriceHistory(historyQuery, "5") } returns null
         every { productRepositoryPort.findPriceHistory(product.id, 0, 20) } returns history
-        assertThat(service.getPriceHistory(GetPriceHistoryQuery(product.id))).isEqualTo(history)
-        verify(exactly = 1) { productCachePort.putPriceHistory(product.id, 0, 20, history) }
+        assertThat(service.getPriceHistory(historyQuery)).isEqualTo(history)
+        verify(exactly = 1) { productCachePort.putPriceHistory(historyQuery, history, "5") }
+
+        every { productCachePort.capturePriceHistoryEpoch(product.id) } returns null
+        assertThat(service.getPriceHistory(historyQuery)).isEqualTo(history)
+        verify(exactly = 2) { productCachePort.getPriceHistory(historyQuery, any()) }
+        verify(exactly = 1) { productCachePort.putPriceHistory(historyQuery, any(), any()) }
     }
 
     @Test
@@ -210,6 +236,14 @@ class ProductServiceTest {
         assertThat(result.product.code).isEqualTo("TBILL_01")
         assertThat(priceSlot.captured.productId).isEqualTo(createdSlot.captured.id)
         assertThat(priceSlot.captured.navPrice).isEqualTo(createdSlot.captured.currentNav)
+        verify(exactly = 1) {
+            outboxEventPublisher.publish(
+                aggregateType = "INVESTMENT_PRODUCT",
+                aggregateId = result.product.id.value,
+                eventType = "ProductCreated",
+                payload = any(),
+            )
+        }
         verify(exactly = 1) { productCachePort.evictCatalog() }
         verify(exactly = 1) {
             auditLogger.logFinancialEvent(
@@ -425,6 +459,14 @@ class ProductServiceTest {
 
         assertThat(updated.currentNav).isEqualTo(BigDecimal("102.12345678"))
         assertThat(updated.version).isEqualTo(3L)
+        verify(exactly = 1) {
+            outboxEventPublisher.publish(
+                aggregateType = "INVESTMENT_PRODUCT",
+                aggregateId = existing.id.value,
+                eventType = "ProductNavUpdated",
+                payload = any(),
+            )
+        }
         verify(exactly = 1) { productCachePort.evictProductAndPrices(existing.id) }
         verify(exactly = 1) {
             auditLogger.logFinancialEvent(
@@ -469,6 +511,14 @@ class ProductServiceTest {
 
         assertThat(updated.status).isEqualTo(ProductStatus.SUSPENDED)
         assertThat(updated.version).isEqualTo(5L)
+        verify(exactly = 1) {
+            outboxEventPublisher.publish(
+                aggregateType = "INVESTMENT_PRODUCT",
+                aggregateId = existing.id.value,
+                eventType = "ProductStatusUpdated",
+                payload = any(),
+            )
+        }
         verify(exactly = 1) { productCachePort.evictProductAndPrices(existing.id) }
         verify(exactly = 1) {
             auditLogger.logFinancialEvent(

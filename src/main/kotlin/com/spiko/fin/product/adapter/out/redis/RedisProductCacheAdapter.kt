@@ -2,6 +2,8 @@ package com.spiko.fin.product.adapter.out.redis
 
 import com.fasterxml.jackson.annotation.JsonCreator
 import com.fasterxml.jackson.annotation.JsonProperty
+import com.spiko.fin.product.application.port.`in`.GetPriceHistoryQuery
+import com.spiko.fin.product.application.port.`in`.ListProductsQuery
 import com.spiko.fin.product.application.port.`in`.ProductPage
 import com.spiko.fin.product.application.port.`in`.ProductPricePage
 import com.spiko.fin.product.application.port.out.ProductCachePort
@@ -10,6 +12,7 @@ import com.spiko.fin.product.domain.ProductPricePoint
 import com.spiko.fin.product.domain.ProductStatus
 import com.spiko.fin.product.domain.ProductType
 import com.spiko.fin.shared.config.RedisConfig
+import com.spiko.fin.shared.domain.DomainException
 import com.spiko.fin.shared.domain.FinancialRounding
 import com.spiko.fin.shared.domain.Money
 import com.spiko.fin.shared.domain.ProductId
@@ -39,7 +42,7 @@ class RedisProductCacheAdapter(
     private val log = KotlinLogging.logger {}
 
     override fun getProduct(productId: ProductId): InvestmentProduct? =
-        readCached(productItemKey(productId), CachedProductPayload::class.java)?.toDomain()
+        readCached(productItemKey(productId), CachedProductPayload::class.java, CachedProductPayload::toDomain)
 
     override fun putProduct(product: InvestmentProduct) {
         writeCached(
@@ -49,47 +52,41 @@ class RedisProductCacheAdapter(
         )
     }
 
+    override fun captureCatalogEpoch(): String? = readEpoch(CATALOG_EPOCH_KEY)
+
     override fun getProductPage(
-        productType: ProductType?,
-        status: ProductStatus?,
-        page: Int,
-        size: Int,
+        query: ListProductsQuery,
+        epoch: String,
     ): ProductPage? {
-        val epoch = readEpoch(CATALOG_EPOCH_KEY) ?: return null
-        val key = catalogPageKey(epoch, productType, status, page, size)
-        return readCached(key, CachedProductPagePayload::class.java)?.toDomain()
+        val key = catalogPageKey(epoch, query.productType, query.status, query.page, query.size)
+        return readCached(key, CachedProductPagePayload::class.java, CachedProductPagePayload::toDomain)
     }
 
     override fun putProductPage(
-        productType: ProductType?,
-        status: ProductStatus?,
-        page: Int,
-        size: Int,
+        query: ListProductsQuery,
         result: ProductPage,
+        epoch: String,
     ) {
-        val epoch = readEpoch(CATALOG_EPOCH_KEY) ?: return
-        val key = catalogPageKey(epoch, productType, status, page, size)
+        val key = catalogPageKey(epoch, query.productType, query.status, query.page, query.size)
         writeCached(key, CachedProductPagePayload.fromDomain(result), PRODUCT_CACHE_TTL)
     }
 
+    override fun capturePriceHistoryEpoch(productId: ProductId): String? = readEpoch(priceEpochKey(productId))
+
     override fun getPriceHistory(
-        productId: ProductId,
-        page: Int,
-        size: Int,
+        query: GetPriceHistoryQuery,
+        epoch: String,
     ): ProductPricePage? {
-        val epoch = readEpoch(priceEpochKey(productId)) ?: return null
-        val key = pricePageKey(epoch, productId, page, size)
-        return readCached(key, CachedPricePagePayload::class.java)?.toDomain()
+        val key = pricePageKey(epoch, query.productId, query.page, query.size)
+        return readCached(key, CachedPricePagePayload::class.java, CachedPricePagePayload::toDomain)
     }
 
     override fun putPriceHistory(
-        productId: ProductId,
-        page: Int,
-        size: Int,
+        query: GetPriceHistoryQuery,
         result: ProductPricePage,
+        epoch: String,
     ) {
-        val epoch = readEpoch(priceEpochKey(productId)) ?: return
-        val key = pricePageKey(epoch, productId, page, size)
+        val key = pricePageKey(epoch, query.productId, query.page, query.size)
         writeCached(key, CachedPricePagePayload.fromDomain(result), PRICE_CACHE_TTL)
     }
 
@@ -116,18 +113,25 @@ class RedisProductCacheAdapter(
             null
         }
 
-    private fun <T> readCached(
+    private fun <T, R> readCached(
         key: String,
         type: Class<T>,
-    ): T? =
+        mapper: (T) -> R,
+    ): R? =
         try {
             val raw = redisTemplate.opsForValue().get(key)
-            if (raw.isNullOrBlank()) null else objectMapper.readValue(raw, type)
+            if (raw.isNullOrBlank()) null else mapper(objectMapper.readValue(raw, type))
         } catch (ex: DataAccessException) {
             log.warn(ex) { "Redis cache read failed for key=$key; falling back to database." }
             null
         } catch (ex: JacksonException) {
             log.warn(ex) { "Redis cache deserialization failed for key=$key; falling back to database." }
+            null
+        } catch (ex: IllegalArgumentException) {
+            log.warn(ex) { "Redis cache payload mapping failed for key=$key; falling back to database." }
+            null
+        } catch (ex: DomainException) {
+            log.warn(ex) { "Redis cache payload violated domain invariant for key=$key; falling back to database." }
             null
         }
 
