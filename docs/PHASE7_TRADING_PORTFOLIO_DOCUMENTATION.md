@@ -140,6 +140,13 @@ sequenceDiagram
 | **Total Realized P&L** | Sum of `realizedPnl` across **all** holding rows (including closed `units == 0` positions) | Scale `4`, `HALF_EVEN` |
 | **Asset Allocation %** | Active holdings grouped by `ProductType`, `(typeMarketValue / totalMarketValue) * 100` | Scale `4`, `HALF_EVEN` |
 
+### 4.1 Proportional Partial-Sell Rounding Drift & Full-Sell Residual Zeroing
+
+- **Partial Sells (`remainingUnits > 0`)**: `PortfolioHolding.applySell(...)` computes `costBasisRemoved = roundMoney(avgCostBasis * soldUnits)` via `Money.of(..., currency)` (`HALF_EVEN`, scale `4`), capped at the remaining `totalCostBasis`, while keeping `avgCostBasis` (scale `8`) unchanged.
+- **Bounded Sub-Cent Residual Edge Case**: Because each partial redemption rounds `costBasisRemoved` independently to scale `4` (`0.0001`), repeated partial sells on fractional positions can accumulate a bounded sub-cent rounding residual (positive or negative) between the sum of rounded partial deductions and the original unrounded cost basis.
+- **Full Redemption (`remainingUnits == 0`)**: To guarantee **zero lifecycle penny drift**, closing a position removes the **exact remaining `totalCostBasis`**, sets `totalCostBasis = 0.0000`, and resets `avgCostBasis = 0.00000000`, reconciling any residual directly into the final trade's `realizedPnl` (`sellProceeds - costBasisRemoved`).
+- **Database Enforcement (`V7`, Phase 8)**: Flyway migration `V7` reinforces this domain invariant at the PostgreSQL layer with an explicit `CHECK` constraint enforcing `units > 0 OR (avg_cost_basis = 0 AND total_cost_basis = 0)` and adds an explicit `currency VARCHAR(3)` column on `portfolio_holdings`.
+
 ---
 
 ## 5. REST API Reference & RBAC Matrix
