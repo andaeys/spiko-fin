@@ -56,11 +56,10 @@ class ProductPersistenceAdapter(
 
     override fun findByIdForShare(productId: ProductId): InvestmentProduct? {
         PostgresLockTimeout.apply(entityManager)
-        val entity = investmentProductJpaRepository.findByIdForShare(productId.value) ?: return null
-        // Refresh under the held FOR SHARE lock so any pre-lock L1-cached entity cannot return stale
-        // currentNav, feeBps, or status values after a concurrent admin update commits.
-        entityManager.refresh(entity)
-        return entity.toDomain()
+        // Evict any unlocked L1-cached instance first so Hibernate's versioned PESSIMISTIC_READ check
+        // neither returns stale fields nor throws StaleObjectStateException after a concurrent update commits.
+        entityManager.find(InvestmentProductJpaEntity::class.java, productId.value)?.let(entityManager::detach)
+        return investmentProductJpaRepository.findByIdForShare(productId.value)?.toDomain()
     }
 
     override fun findAllByIds(productIds: Collection<ProductId>): Map<ProductId, InvestmentProduct> {
