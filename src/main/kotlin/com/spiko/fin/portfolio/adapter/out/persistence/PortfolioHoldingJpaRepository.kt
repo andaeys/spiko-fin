@@ -1,0 +1,45 @@
+package com.spiko.fin.portfolio.adapter.out.persistence
+
+import jakarta.persistence.LockModeType
+import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.data.jpa.repository.Lock
+import org.springframework.data.jpa.repository.Modifying
+import org.springframework.data.jpa.repository.Query
+import org.springframework.data.repository.query.Param
+import java.time.Instant
+import java.util.UUID
+
+interface PortfolioHoldingJpaRepository : JpaRepository<PortfolioHoldingJpaEntity, UUID> {
+    fun findAllByUserId(userId: UUID): List<PortfolioHoldingJpaEntity>
+
+    fun findByUserIdAndProductId(
+        userId: UUID,
+        productId: UUID,
+    ): PortfolioHoldingJpaEntity?
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT h FROM PortfolioHoldingJpaEntity h WHERE h.userId = :userId AND h.productId = :productId")
+    fun findByUserIdAndProductIdForUpdate(
+        @Param("userId") userId: UUID,
+        @Param("productId") productId: UUID,
+    ): PortfolioHoldingJpaEntity?
+
+    @Modifying
+    @Query(
+        value =
+            """
+            INSERT INTO portfolio_holdings (
+                id, user_id, product_id, units, avg_cost_basis, total_cost_basis, realized_pnl, version, updated_at
+            )
+            VALUES (:id, :userId, :productId, 0, 0, 0, 0, 0, :updatedAt)
+            ON CONFLICT (user_id, product_id) DO NOTHING
+            """,
+        nativeQuery = true,
+    )
+    fun insertEmptyIfAbsent(
+        @Param("id") id: UUID,
+        @Param("userId") userId: UUID,
+        @Param("productId") productId: UUID,
+        @Param("updatedAt") updatedAt: Instant,
+    ): Int
+}
