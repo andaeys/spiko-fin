@@ -613,8 +613,9 @@ private class V7ConstraintProbe(
                 String::class.java,
             )
         assertThat(indexDef).isNotNull().contains("WHERE (ledger_tx_id IS NOT NULL)")
-        assertTruncateBlocked("ledger_transactions")
+        // Verify TRUNCATE is blocked by V8 triggers on both child and parent (including CASCADE across FK dependents).
         assertTruncateBlocked("ledger_entries")
+        assertTruncateBlocked("ledger_transactions CASCADE")
     }
 
     private fun assertTruncateBlocked(tableName: String) {

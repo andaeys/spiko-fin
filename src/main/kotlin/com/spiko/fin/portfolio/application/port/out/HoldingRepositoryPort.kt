@@ -2,6 +2,7 @@ package com.spiko.fin.portfolio.application.port.out
 
 import com.spiko.fin.portfolio.domain.PortfolioHolding
 import com.spiko.fin.shared.domain.ProductId
+import com.spiko.fin.shared.domain.Quantity
 import com.spiko.fin.shared.domain.UserId
 import java.time.Instant
 
@@ -15,6 +16,11 @@ interface HoldingRepositoryPort {
         userId: UserId,
         productId: ProductId,
     ): PortfolioHolding?
+
+    fun findUnitsByUserIdAndProductId(
+        userId: UserId,
+        productId: ProductId,
+    ): Quantity?
 
     fun ensureRowExistsAndLock(
         userId: UserId,

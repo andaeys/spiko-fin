@@ -85,7 +85,7 @@ class PortfolioService(
     override fun findHoldingUnitsOrNull(
         userId: UserId,
         productId: ProductId,
-    ): Quantity? = holdingRepositoryPort.findByUserIdAndProductId(userId, productId)?.units
+    ): Quantity? = holdingRepositoryPort.findUnitsByUserIdAndProductId(userId, productId)
 
     @Observed(name = "spiko.portfolio.apply-buy")
     @Transactional(propagation = Propagation.MANDATORY, rollbackFor = [Throwable::class])
