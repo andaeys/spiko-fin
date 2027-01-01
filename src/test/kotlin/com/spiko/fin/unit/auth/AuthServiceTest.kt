@@ -260,7 +260,7 @@ class AuthServiceTest {
 
         every { refreshTokenPort.findByTokenHashForUpdate(ownedHash) } returns ownedRecord
         every { refreshTokenPort.revokeFamily(familyId) } returns 1
-        every { tokenDenylistPort.denylist("jti-1", Duration.ofSeconds(300)) } just Runs
+        every { tokenDenylistPort.denylist("jti-1", Duration.ofSeconds(330)) } just Runs
 
         service.logout(
             LogoutCommand(
@@ -271,7 +271,46 @@ class AuthServiceTest {
             ),
         )
         verify(exactly = 1) { refreshTokenPort.revokeFamily(familyId) }
-        verify(exactly = 1) { tokenDenylistPort.denylist("jti-1", Duration.ofSeconds(300)) }
+        verify(exactly = 1) { tokenDenylistPort.denylist("jti-1", Duration.ofSeconds(330)) }
+    }
+
+    @Test
+    fun `logout includes clock skew buffer for tokens near or slightly past exp and skips beyond skew`() {
+        val ownerId = UserId.generate()
+        every { refreshTokenPort.revokeAllForUser(ownerId) } returns 1
+        every { tokenDenylistPort.denylist(any(), any()) } just Runs
+
+        // exp is 1s in the future -> 1s + 30s skew = 31s
+        service.logout(
+            LogoutCommand(
+                userId = ownerId,
+                accessTokenId = "jti-exp-minus-1",
+                accessTokenExpiresAt = fixedInstant.plusSeconds(1),
+                refreshToken = null,
+            ),
+        )
+        // exp is 5s in the past (still inside 30s skew window) -> -5s + 30s skew = 25s
+        service.logout(
+            LogoutCommand(
+                userId = ownerId,
+                accessTokenId = "jti-exp-plus-5",
+                accessTokenExpiresAt = fixedInstant.minusSeconds(5),
+                refreshToken = null,
+            ),
+        )
+        // exp is 31s in the past (beyond 30s skew window) -> -31s + 30s skew = -1s -> skipped
+        service.logout(
+            LogoutCommand(
+                userId = ownerId,
+                accessTokenId = "jti-exp-plus-31",
+                accessTokenExpiresAt = fixedInstant.minusSeconds(31),
+                refreshToken = null,
+            ),
+        )
+
+        verify(exactly = 1) { tokenDenylistPort.denylist("jti-exp-minus-1", Duration.ofSeconds(31)) }
+        verify(exactly = 1) { tokenDenylistPort.denylist("jti-exp-plus-5", Duration.ofSeconds(25)) }
+        verify(exactly = 0) { tokenDenylistPort.denylist("jti-exp-plus-31", any()) }
     }
 
     @Test
@@ -305,7 +344,7 @@ class AuthServiceTest {
             LogoutCommand(
                 userId = ownerId,
                 accessTokenId = "jti-expired",
-                accessTokenExpiresAt = fixedInstant,
+                accessTokenExpiresAt = fixedInstant.minusSeconds(31),
                 refreshToken = null,
             ),
         )

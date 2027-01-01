@@ -9,6 +9,8 @@ import java.time.Duration
 
 /**
  * Redis-backed JTI denylist providing instant access-token revocation on logout.
+ * Callers include the JWT clock-skew buffer in `ttl` so tokens logged out near or slightly past
+ * `exp` remain revoked for the entire verifier acceptance window.
  * Fails closed if Redis is unreachable so revoked tokens cannot bypass verification.
  */
 @Component

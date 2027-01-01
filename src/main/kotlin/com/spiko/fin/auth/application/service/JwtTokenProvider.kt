@@ -33,6 +33,9 @@ class JwtTokenProvider(
     val refreshTokenTtl: Duration
         get() = jwtProperties.refreshTokenTtl
 
+    val clockSkew: Duration
+        get() = Duration.ofSeconds(jwtProperties.clockSkewSeconds)
+
     fun generateAccessToken(user: User): IssuedAccessToken {
         val now = clockProvider.now()
         val expiresAt = now.plus(jwtProperties.accessTokenTtl)
@@ -48,6 +51,7 @@ class JwtTokenProvider(
             JwtClaimsSet
                 .builder()
                 .issuer(jwtProperties.issuer)
+                .audience(listOf(jwtProperties.audience))
                 .subject(user.id.toString())
                 .id(tokenId)
                 .issuedAt(now)

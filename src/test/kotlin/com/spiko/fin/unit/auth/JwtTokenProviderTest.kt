@@ -30,6 +30,7 @@ class JwtTokenProviderTest {
         assertThat(decoded.subject).isEqualTo(userId.toString())
         assertThat(decoded.id).isEqualTo(issued.tokenId)
         assertThat(decoded.getClaimAsString("iss")).isEqualTo("spiko-fin-unit")
+        assertThat(decoded.audience).containsExactly("spiko-fin-api")
         assertThat(decoded.issuedAt).isEqualTo(fixedInstant)
         assertThat(decoded.expiresAt).isEqualTo(fixedInstant.plus(Duration.ofMinutes(15)))
         assertThat(decoded.getClaimAsStringList("roles")).containsExactly("ADMIN")

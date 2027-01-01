@@ -2,6 +2,7 @@ package com.spiko.fin.shared.config
 
 import com.spiko.fin.shared.web.CorrelationIdFilter
 import com.spiko.fin.shared.web.RateLimitingFilter
+import com.spiko.fin.shared.web.RequestBodySizeLimitFilter
 import com.spiko.fin.shared.web.RestAccessDeniedHandler
 import com.spiko.fin.shared.web.RestAuthenticationEntryPoint
 import jakarta.servlet.FilterChain
@@ -39,7 +40,17 @@ class SecurityConfig(
     private val accessDeniedHandler: RestAccessDeniedHandler,
     private val jwtDecoder: JwtDecoder,
     private val rateLimitingFilter: RateLimitingFilter,
+    private val requestBodySizeLimitFilter: RequestBodySizeLimitFilter,
 ) {
+    /**
+     * Prevents Servlet container double-registration so [RequestBodySizeLimitFilter] executes
+     * strictly inside Spring Security's filter chain before authentication and rate limiting.
+     */
+    @Bean
+    fun requestBodySizeLimitFilterRegistration(
+        filter: RequestBodySizeLimitFilter,
+    ): FilterRegistrationBean<RequestBodySizeLimitFilter> = FilterRegistrationBean(filter).apply { isEnabled = false }
+
     /**
      * Prevents Servlet container double-registration so [RateLimitingFilter] executes strictly
      * inside Spring Security's filter chain after Bearer JWT authentication.
@@ -70,7 +81,8 @@ class SecurityConfig(
                     jwt.decoder(jwtDecoder)
                     jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())
                 }
-            }.addFilterAfter(MdcUserContextFilter(), BearerTokenAuthenticationFilter::class.java)
+            }.addFilterBefore(requestBodySizeLimitFilter, BearerTokenAuthenticationFilter::class.java)
+            .addFilterAfter(MdcUserContextFilter(), BearerTokenAuthenticationFilter::class.java)
             .addFilterBefore(rateLimitingFilter, AuthorizationFilter::class.java)
             .authorizeHttpRequests(::configureAuthorization)
             .build()

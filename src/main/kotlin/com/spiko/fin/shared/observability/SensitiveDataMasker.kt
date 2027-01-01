@@ -5,10 +5,14 @@ package com.spiko.fin.shared.observability
  */
 object SensitiveDataMasker {
     const val REDACTED: String = "[REDACTED]"
+    const val DEFAULT_MAX_LOG_LENGTH: Int = 128
     private const val MIN_VISIBLE_PREFIX = 1
     private const val SHORT_LOCAL_PART_LENGTH = 2
 
     private const val QUOTE_GROUP_INDEX = 3
+
+    private val ANSI_ESCAPE_REGEX = Regex("\u001B\\[[0-9;]*[A-Za-z]")
+    private val CONTROL_CHAR_REGEX = Regex("[\\r\\n\\t\\p{Cntrl}]")
 
     private val SENSITIVE_KEY_TOKENS =
         setOf(
@@ -78,6 +82,19 @@ object SensitiveDataMasker {
                 else -> value
             }
         }
+
+    fun sanitizeForLog(
+        value: String?,
+        maxLength: Int = DEFAULT_MAX_LOG_LENGTH,
+    ): String {
+        if (value == null) {
+            return "missing"
+        }
+        return value
+            .replace(ANSI_ESCAPE_REGEX, "")
+            .replace(CONTROL_CHAR_REGEX, "")
+            .take(maxLength.coerceAtLeast(0))
+    }
 
     private fun isSensitiveKey(key: String): Boolean {
         val normalized = key.lowercase().replace("-", "").replace("_", "")
