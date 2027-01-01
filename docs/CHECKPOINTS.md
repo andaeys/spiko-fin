@@ -4,6 +4,45 @@ This file records verified phase checkpoints on branch `main` so you can audit p
 
 ---
 
+## Checkpoint 7 — Phase 7: Trading Engine (`order`) & Portfolio Analytics (`portfolio`)
+- **Git Tag**: `phase-7-trading-portfolio` *(to be tagged on `main` after PR approval & merge)*
+- **Branch**: `feat/phase-7-trading-portfolio`
+- **Date**: `2027-01-01`
+
+### Implemented Capabilities
+- **Additive Cash Settlement Seam (`com.spiko.fin.account`)**:
+  - `TradeCashSettlementPort` (`account.application.port.in`) & `CashTradeSettlementService` (`account.application.service`, `Propagation.MANDATORY`): scalar ID resolution, canonical ascending `FOR UPDATE` locking (`cash_accounts`), domain `debit`/`credit` invariants (`ACCOUNT_FROZEN`, `INSUFFICIENT_FUNDS`), 3-leg (`fee > 0`) and 2-leg (`fee == 0`) settlement returning exact `balanceAfter` snapshots without modifying `CashAccountService`.
+- **Portfolio Analytics & Cost Basis (`com.spiko.fin.portfolio`)**:
+  - `domain`: pure Kotlin `PortfolioHolding` (All-In Net weighted-average cost basis, partial sell preserving `avgCostBasis`, full sell zeroing cost residual and retaining `realizedPnl`, `InsufficientHoldingsException`) and `PortfolioSummary` / `HoldingValuation` / `AssetAllocation` (mark-to-market valuation, net worth, unrealized/realized P&L including closed positions, asset allocation % by `ProductType`).
+  - `application`: `GetPortfolioUseCase` (batched `getProductsByIds` — zero N+1), `UpdateHoldingPort` (`applyBuy`/`applySell`, `Propagation.MANDATORY`), `PortfolioService`.
+  - `adapter`: `PortfolioHoldingJpaEntity` (`@Version`, `PersistableUuidEntity`), `HoldingPersistenceAdapter` (race-safe native `INSERT ... ON CONFLICT DO NOTHING` + `SELECT ... FOR UPDATE` with `PostgresLockTimeout`), and `PortfolioController` (`GET /api/v1/portfolio`, `GET /api/v1/portfolio/holdings/{productId}`).
+- **Trading Engine (`com.spiko.fin.order`)**:
+  - `domain`: pure Kotlin `OrderSide`, `OrderStatus`, `OrderQuote` (net equation & currency invariants), `PricingCalculator` (`HALF_EVEN` fee bps, `DOWN`-truncated buy units, dust/100%-fee guards), and `InvestmentOrder`.
+  - `application`: `BuyProductUseCase`, `SellProductUseCase`, `GetOrdersUseCase`, `OrderExecutionService` (idempotency claim -> product guards -> Lock Step 1 `cash_accounts` -> Lock Step 2 `portfolio_holdings` -> 3-leg/2-leg balanced ledger posting -> immutable order save -> outbox `BuyOrderExecuted`/`SellOrderExecuted` -> audit & `FintechMetrics.recordOrder`), and `OrderQueryService` (batched `getProductsByIds`, owner-scoped BOLA protection).
+  - `adapter`: `InvestmentOrderJpaEntity` (immutable `updatable = false`), `OrderPersistenceAdapter`, and `OrderController` (`POST /api/v1/orders/buy`, `POST /api/v1/orders/sell`, `GET /api/v1/orders`, `GET /api/v1/orders/{orderId}`).
+- **Zero-Touch Guarantees**: Zero production changes to `auth/**`, `product/**`, `SecurityConfig.kt`, `RateLimitingFilter.kt`, `FintechMetrics.kt`, `ErrorCode.kt`, or `DomainException.kt`.
+
+### Verification Snapshot
+- **Build & Automated Gates (`.\scripts\pre-pr-review.ps1` / `./gradlew clean check jacocoTestReport jacocoTestCoverageVerification bootJar`)**: Passed (Ktlint `0`, Detekt `0`, ArchUnit `6/6`, JUnit 5, Testcontainers, JaCoCo `>= 90%`, `bootJar`, Stage B 4-Pillar review: `0` Critical / `0` High / `0` blocking Medium remaining).
+- **Tests**: `288/288` passed (`0` failed, `0` skipped) — ArchUnit (`6`), Unit (`187`), WebMvc Slice (`58`), Testcontainers Integration (`37`). Phase 7 added `53` tests across 11 suites.
+- **JaCoCo Line Coverage**:
+  - `order/domain`: `97.1%` (`100/103`)
+  - `order/application/service`: `99.1%` (`347/350`)
+  - `order/adapter/out/persistence`: `100.0%` (`76/76`)
+  - `order/adapter/in/web`: `96.7%` (`147/152`)
+  - `portfolio/domain`: `99.5%` (`206/207`)
+  - `portfolio/application/service`: `98.0%` (`50/51`)
+  - `portfolio/adapter/out/persistence`: `93.0%` (`66/71`)
+  - `portfolio/adapter/in/web`: `100.0%` (`79/79`)
+  - `account/application/service`: `98.5%` (`328/333`)
+  - `account/adapter/out/persistence`: `94.9%` (`75/79`)
+  - Overall Total: `96.0%` (`4895/5097`)
+
+### Documentation
+- [PHASE7_TRADING_PORTFOLIO_DOCUMENTATION.md](./PHASE7_TRADING_PORTFOLIO_DOCUMENTATION.md) — hexagonal architecture, 3-leg/2-leg accounting, canonical lock ordering & first-buy race diagram, cost-basis & P&L math, REST API & RBAC matrix, and observability signals.
+
+---
+
 ## Checkpoint 6 — Phase 6: Multi-Product Investment Catalog (`product`)
 - **Git Tag**: `phase-6-product` *(to be tagged on `main` after PR approval & merge)*
 - **Branch**: `feat/phase-6-product`
@@ -190,6 +229,6 @@ git reset --hard phase-2-checkpoint
 
 ---
 
-## Next Up — Phase 7 (`feat/phase-7-trading-portfolio`)
-- Follow [DEVELOPMENT_WORKFLOW.md](./DEVELOPMENT_WORKFLOW.md) to branch a fresh worktree `feat/phase-7-trading-portfolio` from `main` after the Phase 6 PR is approved & merged on GitHub.
-- Implement the `order` & `portfolio` modules using Flyway `V5` tables (`investment_orders`, `portfolio_holdings`), consuming the Phase 6 `product` seam (`GetProductUseCase.getProductsByIds`, `InvestmentProduct.requireTradable`, `InvestmentProduct.requireMinimumInvestment`) and the Phase 5 `CanonicalLockOrder.lockAccountsThenHoldings` + `LedgerPostingService` seams for atomic buy/sell execution and mark-to-market portfolio valuation.
+## Next Up — Phase 8 (`chore/phase-8-release-hardening`)
+- Follow [DEVELOPMENT_WORKFLOW.md](./DEVELOPMENT_WORKFLOW.md) to branch `chore/phase-8-release-hardening` from `main` after the Phase 7 PR is approved & merged on GitHub.
+- Finalize production polish, Grafana dashboard provisioning, Docker image build verification, README quickstart/cookbook, full-system stress verification, and final repository 4-Pillar Audit.
