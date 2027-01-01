@@ -13,9 +13,9 @@
 **Verdict: `GO` for `v1.0.0` PR Review & Release Tagging** *(upgraded from initial pre-patch `No-Go`)*
 
 All approved **Must-Fix Before `v1.0.0`** items (`F-01`–`F-18` across dependency CVEs, container/CI supply-chain pinning, rate-limiting & Argon2id resilience, JWT hardening, fintech business-logic invariants, concurrency locking, `V8` ledger immutability, idempotency lifecycle, SQLState error masking, log-injection sanitization, HTTP body size limits, and production config fail-safes) have been patched and verified:
-- **Stage A (`.\scripts\pre-pr-review.ps1`)**: **PASS** — Ktlint `0`, Detekt `0`, ArchUnit `6/6`, **330/330** tests (`0` failed, `0` errors, `0` skipped) across **56** suites (+35 new security regression tests vs Phase 8 baseline), **95.4%** overall JaCoCo line coverage (`5233/5487`, `>= 90%` gate green on `domain` & `application/service`), executable `bootJar` built cleanly.
-- **Multi-Stage Docker Build (`spiko-fin:security-audit`)**: **PASS** — pinned `eclipse-temurin:21.0.13.1_2-{jdk,jre}-alpine@sha256:...` digests, `apk upgrade --no-cache` applied (`musl 1.2.6-r5`, `openssl 3.5.10-r0`, `libcurl 8.23.0-r0`), non-root `uid=1001(spiko)`, read-only `-r--r----- root:spiko /app/spiko-fin.jar`.
-- **Stage B 4-Pillar Diff Review**: Pending final sign-off over `git diff origin/main...HEAD` before human PR merge on GitHub.
+- **Stage A (`.\scripts\pre-pr-review.ps1`)**: **PASS** — Ktlint `0`, Detekt `0`, ArchUnit `6/6`, **331/331** tests (`0` failed, `0` errors, `0` skipped) across **56** suites (+36 new security regression tests vs Phase 8 baseline), **95.4%** overall JaCoCo line coverage (`5234/5488`, `>= 90%` gate green on `domain` & `application/service`), executable `bootJar` built cleanly.
+- **Multi-Stage Docker Build (`spiko-fin:security-audit`)**: **PASS** — pinned `eclipse-temurin:21.0.13.1_2-{jdk,jre}-alpine@sha256:...` digests, `apk upgrade --no-cache` applied (`musl 1.2.6-r5`, `openssl 3.5.10-r0`, `libcurl 8.23.0-r0`), non-root `uid=1001(spiko)`, read-only `-r--r----- root:spiko /app/spiko-fin.jar` *(image built from `089d0e3`; subsequent `135f454` changes only 4 lines inside `ProductPersistenceAdapter.findByIdForShare` and passed `bootJar` + Stage A)*.
+- **Stage B 4-Pillar Diff Review**: Initial review caught **B-1** (`F-11` Hibernate L1 cache staleness in `ProductPersistenceAdapter.findByIdForShare`); fixed in `32e71b0` + `135f454` with a deterministic Testcontainers regression test and cleared in Stage B re-review.
 
 ### User-Approved Design Decisions Applied
 | Item | Decision |
@@ -67,7 +67,7 @@ All approved **Must-Fix Before `v1.0.0`** items (`F-01`–`F-18` across dependen
 | **F-08** | **MED** | Percent-encoded path bypass in `RateLimitingFilter.normalizePath()` | `34f564d` — Decodes via `ServletRequestPathUtils.parseAndCache` + per-segment `UriUtils.decode` (stripping `;matrix`, collapsing slashes). | `EdgeSecurityRegressionWebMvcTest`, `RateLimiterAndObservabilityTest` |
 | **F-09** | **MED** | Redis key-cardinality / OOM couples rate limiting with fail-closed JTI denylist | `34f564d` — Added `RateLimiter.evaluateLocal`; unauthenticated `ip:` requests on non-`/api/v1/auth` paths bypass Redis (bounded in-memory limiter). | `RateLimiterAndObservabilityTest`, `EdgeSecurityRegressionWebMvcTest` |
 | **F-10** | **MED** | Product-status read bypass on `/{id}` & `/{id}/prices` | `dd7ba54` — `ProductController` rejects non-`ACTIVE` products with `403 FORBIDDEN` for non-admin callers on both endpoints. | `ProductControllerWebMvcTest` |
-| **F-11** | **MED** | Order execution TOCTOU on `currentNav`, `feeBps`, and `status` | `dd7ba54` — Added `GetProductUseCase.getAuthoritativeProductForShare` (`PostgresLockTimeout` + `PESSIMISTIC_READ` / `FOR SHARE`) before `cash_accounts` locks. | `OrderExecutionServiceTest`, `TradingConcurrencyAndAtomicityIntegrationTest`, `FullSystemStressIntegrationTest` |
+| **F-11** | **MED** | Order execution TOCTOU on `currentNav`, `feeBps`, and `status` | `dd7ba54`, `32e71b0`, `135f454` — Added `GetProductUseCase.getAuthoritativeProductForShare` (`PostgresLockTimeout` + `entityManager.detach` to avoid L1 staleness/`StaleObjectStateException` + `PESSIMISTIC_READ` / `FOR SHARE`) before `cash_accounts` locks. | `OrderExecutionServiceTest`, `TradingConcurrencyAndAtomicityIntegrationTest` (`getAuthoritativeProductForShare refreshes L1-cached product after concurrent NAV and status update`), `FullSystemStressIntegrationTest` |
 | **F-12** | **MED** | No holding fast-fail before global singleton locks on `SELL` | `dd7ba54`, `089d0e3` — Lock-free `findHoldingUnitsOrNull` before `settleSell()`, using scalar JPQL projection `SELECT h.units` to prevent Hibernate L1 cache staleness before `FOR UPDATE`. | `OrderExecutionServiceTest`, `TradingConcurrencyAndAtomicityIntegrationTest`, `FullSystemStressIntegrationTest` |
 | **F-13** | **MED** | Ledger immutability trigger (`V3`) bypassed by `TRUNCATE` | `dd7ba54`, `089d0e3` — Added Flyway `V8__harden_ledger_truncate_immutability.sql` (`BEFORE TRUNCATE` statement triggers on `ledger_transactions` & `ledger_entries`). | `FullSystemStressIntegrationTest` (`ledger_entries` & `ledger_transactions CASCADE`) |
 | **F-14** | **MED** | `IdempotencyRepository.tryClaim()` lacks `PostgresLockTimeout` + expiry/cleanup gap | `dd7ba54` — Calls `PostgresLockTimeout.apply(entityManager)` before `tryClaim`; rejects expired keys in `replayOrReject`; added `deleteExpiredBatch` + conditional `IdempotencyCleanupJob`. | `IdempotencyServiceTest` |
@@ -94,13 +94,15 @@ All approved **Must-Fix Before `v1.0.0`** items (`F-01`–`F-18` across dependen
 
 ## 4. Verification Evidence
 
-### 4.1 Stage A Full Gate (`.\scripts\pre-pr-review.ps1` on `089d0e3`)
-- **Result**: **ALL STAGE A CHECKS PASSED** (`BUILD SUCCESSFUL in 3m 40s`, `18/18` tasks executed)
+### 4.1 Stage A Full Gate (`.\scripts\pre-pr-review.ps1` on `135f454`)
+- **Result**: **ALL STAGE A CHECKS PASSED** (`BUILD SUCCESSFUL in 3m 38s`, `18/18` tasks executed)
 - **Git / Diff / Secret / Anti-Pattern Checks**: Branch hygiene PASS, `git diff --check` PASS, secret/key scan PASS, `println`/`TODO`/`Double`/`Float`/`@Transactional` guard PASS
 - **Static Analysis & Formatting**: Ktlint `0`, Detekt `0`, ArchUnit `6/6`
-- **Tests**: **330/330 passed** (`0` failed, `0` errors, `0` skipped) across **56** suites (Testcontainers PostgreSQL 17 + Redis 7)
-- **JaCoCo Coverage**: **95.4%** overall line coverage (`5233/5487`), **77.9%** branch coverage (`845/1085`), `jacocoTestCoverageVerification` (`>= 90%` on `domain` & `application/service`) **PASS**
-- **Note**: Post-merge Stage A caught a real Hibernate L1 cache staleness regression introduced by the lock-free `SELL` holding fast-fail (`F-12`); fixed in `089d0e3` via scalar JPQL projection (`SELECT h.units`) and verified green across both `TradingConcurrencyAndAtomicityIntegrationTest` and `FullSystemStressIntegrationTest`.
+- **Tests**: **331/331 passed** (`0` failed, `0` errors, `0` skipped) across **56** suites (Testcontainers PostgreSQL 17 + Redis 7)
+- **JaCoCo Coverage**: **95.4%** overall line coverage (`5234/5488`), **77.8%** branch coverage (`846/1087`), `jacocoTestCoverageVerification` (`>= 90%` on `domain` & `application/service`) **PASS**
+- **Real Concurrency Bugs Caught & Fixed**:
+  1. `089d0e3`: `PortfolioService.findHoldingUnitsOrNull()` polluted Hibernate L1 cache inside the active transaction (`F-12`); switched to scalar JPQL projection (`SELECT h.units`).
+  2. `32e71b0` + `135f454`: Stage B review (`B-1`) caught L1 cache staleness in `ProductPersistenceAdapter.findByIdForShare()` (`F-11`); new regression test also caught `StaleObjectStateException` when calling `refresh()` after versioned `PESSIMISTIC_READ`, fixed by calling `entityManager.detach` before `findByIdForShare`.
 
 ### 4.2 Multi-Stage Docker Build (`spiko-fin:security-audit`)
 - **Builder Base**: `eclipse-temurin:21.0.13.1_2-jdk-alpine@sha256:c07bb82e004a166b5d3d63b84ad70e2e822f228505e2e0c0b8dfdc2890d22f13`
@@ -119,3 +121,6 @@ All approved **Must-Fix Before `v1.0.0`** items (`F-01`–`F-18` across dependen
 - `dd7ba54` `fix(fintech): harden fee floor, caps, product RBAC, lock DAG, V8 truncate trigger & idempotency`
 - `565caf2` `refactor(shared,product): reuse IdentityHashMap SqlStateExtractor across persistence adapters`
 - `089d0e3` `fix(portfolio,test): avoid L1 cache staleness in SELL fast-fail and probe TRUNCATE CASCADE`
+- `c563cdf` `docs(security): add pre-release security and CVE audit report`
+- `32e71b0` `fix(product): refresh entity under FOR SHARE lock to prevent L1 cache staleness`
+- `135f454` `fix(product): detach L1-cached entity before FOR SHARE lock`
