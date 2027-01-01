@@ -21,7 +21,9 @@ RUN apk add --no-cache curl \
 WORKDIR /app
 
 COPY --from=builder /workspace/build/libs/spiko-fin-*.jar /app/spiko-fin.jar
-RUN chown -R spiko:spiko /app
+RUN chown root:spiko /app /app/spiko-fin.jar \
+    && chmod 0750 /app \
+    && chmod 0440 /app/spiko-fin.jar
 
 USER spiko
 

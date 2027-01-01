@@ -36,4 +36,18 @@ class AuditLogger {
                 "referenceId=$referenceId details=$sanitized"
         }
     }
+
+    companion object {
+        const val DEFAULT_MAX_REFERENCE_LENGTH = 64
+        private val CONTROL_CHAR_REGEX = Regex("[\\r\\n\\t\\p{Cntrl}]")
+
+        fun sanitizeReferenceId(
+            rawReferenceId: String?,
+            maxLength: Int = DEFAULT_MAX_REFERENCE_LENGTH,
+        ): String =
+            rawReferenceId
+                ?.replace(CONTROL_CHAR_REGEX, "")
+                ?.take(maxLength)
+                ?: "missing"
+    }
 }

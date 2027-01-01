@@ -9,11 +9,11 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import jakarta.servlet.FilterChain
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
-import org.springframework.core.Ordered
-import org.springframework.core.annotation.Order
 import org.springframework.dao.DataAccessException
 import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.data.redis.core.script.DefaultRedisScript
+import org.springframework.security.authentication.AnonymousAuthenticationToken
+import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.stereotype.Component
 import org.springframework.web.filter.OncePerRequestFilter
 
@@ -101,10 +101,11 @@ class RedisSlidingWindowRateLimiter(
 }
 
 /**
- * Edge HTTP rate limiting filter emitting X-RateLimit-* headers and unified 429 ApiResponse + Retry-After.
+ * HTTP rate limiting filter emitting X-RateLimit-* headers and unified 429 ApiResponse + Retry-After.
+ * Registered inside [com.spiko.fin.shared.config.SecurityConfig] after Bearer JWT authentication so
+ * authenticated requests are keyed by verified principal UUID rather than source IP.
  */
 @Component
-@Order(Ordered.HIGHEST_PRECEDENCE + 20)
 class RateLimitingFilter(
     private val rateLimiter: RateLimiter,
     private val properties: RateLimitProperties,
@@ -115,8 +116,8 @@ class RateLimitingFilter(
         if (!properties.enabled) {
             return true
         }
-        val path = request.requestURI
-        return EXEMPT_PREFIXES.any { prefix -> path.startsWith(prefix) }
+        val path = normalizePath(request)
+        return EXEMPT_PREFIXES.any { prefix -> path == prefix || path.startsWith("$prefix/") }
     }
 
     override fun doFilterInternal(
@@ -124,7 +125,7 @@ class RateLimitingFilter(
         response: HttpServletResponse,
         filterChain: FilterChain,
     ) {
-        val (bucket, limit) = resolveBucketAndLimit(request.requestURI)
+        val (bucket, limit) = resolveBucketAndLimit(normalizePath(request))
         val clientKey = resolveClientKey(request)
         val decision = rateLimiter.evaluate(bucket, clientKey, limit, properties.windowSeconds)
 
@@ -145,20 +146,47 @@ class RateLimitingFilter(
         filterChain.doFilter(request, response)
     }
 
+    private fun normalizePath(request: HttpServletRequest): String {
+        val rawUri = request.requestURI.orEmpty()
+        val contextPath = request.contextPath.orEmpty()
+        val withoutContext =
+            if (contextPath.isNotEmpty() && rawUri.startsWith(contextPath)) {
+                rawUri.removePrefix(contextPath)
+            } else {
+                rawUri
+            }
+        val pathOnly = withoutContext.substringBefore('?').substringBefore('#')
+        val segments =
+            pathOnly
+                .split('/')
+                .map { it.substringBefore(';') }
+                .filter { it.isNotEmpty() }
+        return if (segments.isEmpty()) "/" else "/${segments.joinToString("/")}"
+    }
+
     private fun resolveBucketAndLimit(path: String): Pair<String, Long> =
         when {
-            path.startsWith("/api/v1/auth/") -> BUCKET_AUTH to properties.authMaxRequests
-            path.startsWith("/api/v1/orders/") -> BUCKET_ORDERS to properties.orderMaxRequests
+            path == PREFIX_AUTH || path.startsWith("$PREFIX_AUTH/") -> BUCKET_AUTH to properties.authMaxRequests
+            path == PREFIX_ORDERS || path.startsWith("$PREFIX_ORDERS/") -> BUCKET_ORDERS to properties.orderMaxRequests
             else -> BUCKET_DEFAULT to properties.defaultMaxRequests
         }
 
     private fun resolveClientKey(request: HttpServletRequest): String {
-        val principal = request.userPrincipal?.name?.takeIf { it.isNotBlank() }
-        if (principal != null) {
-            return "user:$principal"
-        }
+        val securityPrincipal =
+            SecurityContextHolder
+                .getContext()
+                .authentication
+                ?.takeIf { it.isAuthenticated && it !is AnonymousAuthenticationToken }
+                ?.name
+                ?.takeIf { it.isNotBlank() }
+        val requestPrincipal =
+            request.userPrincipal
+                ?.takeIf { it !is AnonymousAuthenticationToken }
+                ?.name
+                ?.takeIf { it.isNotBlank() }
+        val principal = securityPrincipal ?: requestPrincipal
         val remoteIp = request.remoteAddr?.takeIf { it.isNotBlank() } ?: "unknown"
-        return "ip:$remoteIp"
+        return if (principal != null) "user:$principal" else "ip:$remoteIp"
     }
 
     companion object {
@@ -168,12 +196,15 @@ class RateLimitingFilter(
         private const val BUCKET_AUTH = "auth"
         private const val BUCKET_ORDERS = "orders"
         private const val BUCKET_DEFAULT = "default"
+        private const val PREFIX_AUTH = "/api/v1/auth"
+        private const val PREFIX_ORDERS = "/api/v1/orders"
 
         private val EXEMPT_PREFIXES =
             listOf(
                 "/actuator/health",
                 "/v3/api-docs",
                 "/swagger-ui",
+                "/swagger-ui.html",
             )
     }
 }

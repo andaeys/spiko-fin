@@ -6,6 +6,7 @@ import com.spiko.fin.shared.web.CorrelationIdFilter
 import com.spiko.fin.shared.web.PageResponse
 import com.spiko.fin.shared.web.RateLimitDecision
 import com.spiko.fin.shared.web.RateLimitingFilter
+import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
@@ -39,6 +40,8 @@ class ApiContractWebMvcTest {
     fun resetRateLimiter() {
         stubRateLimiter.nextDecision =
             RateLimitDecision(allowed = true, limit = 120L, remaining = 119L, retryAfterSeconds = 0L)
+        stubRateLimiter.lastBucket = null
+        stubRateLimiter.lastClientKey = null
     }
 
     @Test
@@ -121,6 +124,38 @@ class ApiContractWebMvcTest {
                 jsonPath("$.error.code") { value("RATE_LIMIT_EXCEEDED") }
                 jsonPath("$.error.retryable") { value(true) }
             }
+    }
+
+    @Test
+    @WithMockUser(username = "019a7c2b-8f1a-7c00-9b44-1f2e3a4b5c6d", roles = ["INVESTOR"])
+    fun `rate limiter executes after authentication and restricts actuator info and metrics to admin`() {
+        mockMvc
+            .get("/api/v1/test-contract/order")
+            .andExpect { status { isOk() } }
+
+        assertThat(stubRateLimiter.lastBucket).isEqualTo("default")
+        assertThat(stubRateLimiter.lastClientKey).isEqualTo("user:019a7c2b-8f1a-7c00-9b44-1f2e3a4b5c6d")
+
+        listOf("/actuator/info", "/actuator/metrics", "/actuator/metrics/jvm.memory.used").forEach { path ->
+            mockMvc
+                .get(path)
+                .andExpect {
+                    status { isForbidden() }
+                    jsonPath("$.error.code") { value("FORBIDDEN") }
+                }
+        }
+    }
+
+    @Test
+    @WithMockUser(username = "admin-user", roles = ["ADMIN"])
+    fun `admin role passes security check for actuator info and metrics endpoints`() {
+        listOf("/actuator/info", "/actuator/metrics").forEach { path ->
+            mockMvc
+                .get(path)
+                .andExpect {
+                    status { isNotFound() }
+                }
+        }
     }
 }
 

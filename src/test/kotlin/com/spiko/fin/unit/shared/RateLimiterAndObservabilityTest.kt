@@ -22,6 +22,10 @@ import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.data.redis.core.script.DefaultRedisScript
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpServletResponse
+import org.springframework.security.authentication.AnonymousAuthenticationToken
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
+import org.springframework.security.core.authority.SimpleGrantedAuthority
+import org.springframework.security.core.context.SecurityContextHolder
 import tools.jackson.databind.json.JsonMapper
 import tools.jackson.module.kotlin.kotlinModule
 import java.math.BigDecimal
@@ -146,5 +150,69 @@ class RateLimiterAndObservabilityTest {
 
         verify(exactly = 1) { rateLimiter.evaluate("auth", "ip:203.0.113.10", 20L, 60L) }
         verify(exactly = 1) { filterChain.doFilter(request, response) }
+    }
+
+    @Test
+    fun `RateLimitingFilter keys authenticated principal by user UUID and normalizes bucket paths`() {
+        val rateLimiter = mockk<RateLimiter>()
+        val filter = createRateLimitingFilter(rateLimiter)
+        val userId = "019a7c2b-8f1a-7c00-9b44-1f2e3a4b5c6d"
+        val filterChain = mockk<FilterChain>(relaxed = true)
+
+        every { rateLimiter.evaluate(any(), any(), any(), 60L) } answers {
+            RateLimitDecision(allowed = true, limit = thirdArg(), remaining = thirdArg<Long>() - 1L, 0L)
+        }
+
+        try {
+            SecurityContextHolder.getContext().authentication =
+                UsernamePasswordAuthenticationToken(userId, "n/a", listOf(SimpleGrantedAuthority("ROLE_INVESTOR")))
+            filter.doFilter(
+                MockHttpServletRequest("GET", "/api/v1/orders").apply { remoteAddr = "10.0.0.1" },
+                MockHttpServletResponse(),
+                filterChain,
+            )
+            filter.doFilter(
+                MockHttpServletRequest("POST", "//api/v1//auth/login;jsessionid=abc").apply { remoteAddr = "10.0.0.1" },
+                MockHttpServletResponse(),
+                filterChain,
+            )
+            filter.doFilter(
+                MockHttpServletRequest("GET", "/actuator/health;x=1").apply { remoteAddr = "10.0.0.1" },
+                MockHttpServletResponse(),
+                filterChain,
+            )
+            SecurityContextHolder.getContext().authentication =
+                AnonymousAuthenticationToken("key", "anonymousUser", listOf(SimpleGrantedAuthority("ROLE_ANONYMOUS")))
+            filter.doFilter(
+                MockHttpServletRequest("POST", "/api/v1/auth").apply { remoteAddr = "198.51.100.7" },
+                MockHttpServletResponse(),
+                filterChain,
+            )
+        } finally {
+            SecurityContextHolder.clearContext()
+        }
+
+        verify(exactly = 1) { rateLimiter.evaluate("orders", "user:$userId", 60L, 60L) }
+        verify(exactly = 1) { rateLimiter.evaluate("auth", "user:$userId", 20L, 60L) }
+        verify(exactly = 1) { rateLimiter.evaluate("auth", "ip:198.51.100.7", 20L, 60L) }
+        assertThat(AuditLogger.sanitizeReferenceId("idem\r\n\t\u0000-key-123")).isEqualTo("idem-key-123")
+        assertThat(AuditLogger.sanitizeReferenceId(null)).isEqualTo("missing")
+    }
+
+    private fun createRateLimitingFilter(rateLimiter: RateLimiter): RateLimitingFilter {
+        val objectMapper = JsonMapper.builder().addModule(kotlinModule()).build()
+        return RateLimitingFilter(
+            rateLimiter = rateLimiter,
+            properties =
+                RateLimitProperties(
+                    enabled = true,
+                    authMaxRequests = 20L,
+                    orderMaxRequests = 60L,
+                    defaultMaxRequests = 120L,
+                    windowSeconds = 60L,
+                ),
+            errorResponseWriter = ApiErrorResponseWriter(objectMapper, fixedClockProvider),
+            fintechMetrics = FintechMetrics(SimpleMeterRegistry()),
+        )
     }
 }

@@ -26,6 +26,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler
 import org.springframework.web.bind.annotation.RestControllerAdvice
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException
 import org.springframework.web.servlet.resource.NoResourceFoundException
+import java.sql.SQLException
 
 /**
  * Global MVC exception handler guaranteeing every error returns the unified [ApiResponse] contract
@@ -154,8 +155,33 @@ class GlobalExceptionHandler(
 
     @ExceptionHandler(DataIntegrityViolationException::class)
     fun handleDataIntegrityViolation(ex: DataIntegrityViolationException): ResponseEntity<ApiResponse<Nothing>> {
-        log.warn { "Data integrity violation: ${ex.mostSpecificCause.javaClass.simpleName}" }
-        return buildResponse(ErrorCode.RESOURCE_ALREADY_EXISTS)
+        val sqlState = findSqlState(ex)
+        return when (sqlState) {
+            SQLSTATE_CHECK_VIOLATION,
+            SQLSTATE_NOT_NULL_VIOLATION,
+            SQLSTATE_FOREIGN_KEY_VIOLATION,
+            -> {
+                log.error(ex) { "Database integrity constraint failure: sqlState=$sqlState" }
+                recordSpanError(ex)
+                buildResponse(ErrorCode.INTERNAL_SERVER_ERROR)
+            }
+            else -> {
+                log.warn { "Data integrity violation: ${ex.mostSpecificCause.javaClass.simpleName} sqlState=$sqlState" }
+                buildResponse(ErrorCode.RESOURCE_ALREADY_EXISTS)
+            }
+        }
+    }
+
+    private fun findSqlState(root: Throwable): String? {
+        val visited = mutableSetOf<Throwable>()
+        var current: Throwable? = root
+        while (current != null && visited.add(current) && visited.size <= MAX_CAUSE_DEPTH) {
+            if (current is SQLException && !current.sqlState.isNullOrBlank()) {
+                return current.sqlState
+            }
+            current = current.cause
+        }
+        return null
     }
 
     @ExceptionHandler(Exception::class)
@@ -188,5 +214,9 @@ class GlobalExceptionHandler(
 
     companion object {
         private const val HTTP_SERVER_ERROR_THRESHOLD = 500
+        private const val MAX_CAUSE_DEPTH = 16
+        private const val SQLSTATE_NOT_NULL_VIOLATION = "23502"
+        private const val SQLSTATE_FOREIGN_KEY_VIOLATION = "23503"
+        private const val SQLSTATE_CHECK_VIOLATION = "23514"
     }
 }

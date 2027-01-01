@@ -22,7 +22,7 @@ class OutboxEventPublisher(
 ) {
     private val log = KotlinLogging.logger {}
 
-    @Transactional(propagation = Propagation.MANDATORY)
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = [Throwable::class])
     fun publish(
         aggregateType: String,
         aggregateId: UUID,

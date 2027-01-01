@@ -27,6 +27,7 @@ import org.springframework.web.bind.annotation.RequestHeader
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RestController
 import java.math.BigDecimal
+import java.sql.SQLException
 import java.util.UUID
 
 @WebMvcTest(controllers = [ExceptionProbeController::class])
@@ -145,6 +146,29 @@ class GlobalExceptionHandlerTest {
 
     @Test
     @WithMockUser(roles = ["INVESTOR"])
+    fun `maps PostgreSQL SQLState integrity codes to 409 for unique and safe 500 for check not-null and fk`() {
+        mockMvc
+            .get("/api/v1/test-errors/sql-unique-violation")
+            .andExpect {
+                status { isConflict() }
+                jsonPath("$.error.code") { value("RESOURCE_ALREADY_EXISTS") }
+                jsonPath("$.error.retryable") { value(false) }
+            }
+
+        listOf("sql-check-violation", "sql-not-null-violation", "sql-fk-violation").forEach { path ->
+            mockMvc
+                .get("/api/v1/test-errors/$path")
+                .andExpect {
+                    status { isInternalServerError() }
+                    jsonPath("$.error.code") { value("INTERNAL_SERVER_ERROR") }
+                    jsonPath("$.error.retryable") { value(true) }
+                    jsonPath("$.error.message") { value("An unexpected internal error occurred. Please retry later.") }
+                }
+        }
+    }
+
+    @Test
+    @WithMockUser(roles = ["INVESTOR"])
     fun `returns safe 500 ApiResponse without leaking internal exception class, SQL, or stack trace`() {
         mockMvc
             .get("/api/v1/test-errors/unexpected-crash")
@@ -186,6 +210,22 @@ class ExceptionProbeController {
 
     @GetMapping("/duplicate-key")
     fun duplicateKey(): Unit = throw DataIntegrityViolationException("duplicate key violates uk_users_email")
+
+    @GetMapping("/sql-unique-violation")
+    fun sqlUniqueViolation(): Unit =
+        throw DataIntegrityViolationException("unique violation", SQLException("uk_users_email", "23505"))
+
+    @GetMapping("/sql-check-violation")
+    fun sqlCheckViolation(): Unit =
+        throw DataIntegrityViolationException("check violation", SQLException("chk_orders_math", "23514"))
+
+    @GetMapping("/sql-not-null-violation")
+    fun sqlNotNullViolation(): Unit =
+        throw DataIntegrityViolationException("not null violation", SQLException("null value in column x", "23502"))
+
+    @GetMapping("/sql-fk-violation")
+    fun sqlFkViolation(): Unit =
+        throw DataIntegrityViolationException("fk violation", SQLException("fk_orders_user", "23503"))
 
     @GetMapping("/unexpected-crash")
     fun unexpectedCrash(): Unit = error("SELECT * FROM secret_table WHERE password_hash = 'internal-leak'")
