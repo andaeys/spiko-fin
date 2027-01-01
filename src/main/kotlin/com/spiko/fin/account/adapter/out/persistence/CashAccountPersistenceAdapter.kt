@@ -4,6 +4,7 @@ import com.spiko.fin.account.application.port.out.CashAccountRepositoryPort
 import com.spiko.fin.account.domain.CashAccount
 import com.spiko.fin.ledger.domain.LedgerAccountType
 import com.spiko.fin.shared.domain.AccountId
+import com.spiko.fin.shared.domain.Money
 import com.spiko.fin.shared.domain.UserId
 import com.spiko.fin.shared.persistence.PostgresLockTimeout
 import jakarta.persistence.EntityManager
@@ -37,6 +38,17 @@ class CashAccountPersistenceAdapter(
                 accountType = LedgerAccountType.USER_CASH,
                 currency = currency,
             )?.toDomain()
+
+    override fun findBalanceByUserIdAndCurrency(
+        userId: UserId,
+        currency: String,
+    ): Money? =
+        cashAccountJpaRepository
+            .findBalanceByUserIdAndAccountTypeAndCurrency(
+                userId = userId.value,
+                accountType = LedgerAccountType.USER_CASH,
+                currency = currency,
+            )?.let { Money.of(it, currency) }
 
     override fun findIdByUserIdAndCurrency(
         userId: UserId,

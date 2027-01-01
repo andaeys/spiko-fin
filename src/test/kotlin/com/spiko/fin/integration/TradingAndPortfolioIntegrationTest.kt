@@ -54,6 +54,19 @@ class TradingAndPortfolioIntegrationTest : BaseIntegrationTest() {
             if (testIds.isNotEmpty()) {
                 val placeholders = testIds.joinToString(",") { "?" }
                 val args = testIds.toTypedArray()
+                val orderIds =
+                    jdbcTemplate.queryForList(
+                        "SELECT id FROM investment_orders WHERE product_id IN ($placeholders)",
+                        UUID::class.java,
+                        *args,
+                    )
+                if (orderIds.isNotEmpty()) {
+                    val orderPlaceholders = orderIds.joinToString(",") { "?" }
+                    jdbcTemplate.update(
+                        "DELETE FROM outbox_events WHERE aggregate_id IN ($orderPlaceholders)",
+                        *orderIds.toTypedArray(),
+                    )
+                }
                 jdbcTemplate.update("DELETE FROM investment_orders WHERE product_id IN ($placeholders)", *args)
                 jdbcTemplate.update("DELETE FROM portfolio_holdings WHERE product_id IN ($placeholders)", *args)
                 jdbcTemplate.update("DELETE FROM product_price_history WHERE product_id IN ($placeholders)", *args)
@@ -139,6 +152,20 @@ class TradingAndPortfolioIntegrationTest : BaseIntegrationTest() {
         assertThat(replayRes.headers.getFirst(IdempotencyService.HEADER_IDEMPOTENCY_REPLAYED)).isEqualTo("true")
         assertThat(textAt(objectMapper.readTree(replayRes.body), "data", "orderId")).isEqualTo(orderId.toString())
 
+        // Omitted currency and explicit "USD" on a USD product share the exact same idempotency hash (H-2)
+        val omittedCurrencyReplay =
+            postJson(
+                "/api/v1/orders/buy",
+                mapOf("productId" to mmfId.toString(), "amount" to "500.00"),
+                investorToken,
+                mmfBuyKey,
+            )
+        assertThat(omittedCurrencyReplay.status).isEqualTo(HttpStatus.CREATED)
+        assertThat(omittedCurrencyReplay.headers.getFirst(IdempotencyService.HEADER_IDEMPOTENCY_REPLAYED))
+            .isEqualTo("true")
+        assertThat(textAt(objectMapper.readTree(omittedCurrencyReplay.body), "data", "orderId"))
+            .isEqualTo(orderId.toString())
+
         val conflictRes = postBuy(investorToken, mmfId, "600.00", mmfBuyKey)
         assertErrorCode(conflictRes, HttpStatus.UNPROCESSABLE_CONTENT, "IDEMPOTENCY_KEY_CONFLICT")
         return orderId
@@ -148,18 +175,30 @@ class TradingAndPortfolioIntegrationTest : BaseIntegrationTest() {
         investorToken: String,
         orderId: UUID,
     ) {
+        // Verify unfiltered query (side=null, productId=null), side filter, and productId filter on Postgres (M-3)
+        val allOrdersRes = get("/api/v1/orders", investorToken)
+        assertThat(allOrdersRes.status).isEqualTo(HttpStatus.OK)
+        assertThat(totalElements(allOrdersRes)).isEqualTo(2L)
+
         val ordersRes = get("/api/v1/orders?side=BUY&page=0&size=10", investorToken)
         assertThat(ordersRes.status).isEqualTo(HttpStatus.OK)
-        val total =
-            objectMapper
-                .readTree(ordersRes.body)
-                .path("data")
-                .path("pagination")
-                .path("totalElements")
-                .asLong()
-        assertThat(total).isEqualTo(2L)
-        assertThat(get("/api/v1/orders/$orderId", investorToken).status).isEqualTo(HttpStatus.OK)
+        assertThat(totalElements(ordersRes)).isEqualTo(2L)
+
+        val byIdRes = get("/api/v1/orders/$orderId", investorToken)
+        assertThat(byIdRes.status).isEqualTo(HttpStatus.OK)
+        val productId = textAt(objectMapper.readTree(byIdRes.body), "data", "productId")
+        val byProductRes = get("/api/v1/orders?productId=$productId", investorToken)
+        assertThat(byProductRes.status).isEqualTo(HttpStatus.OK)
+        assertThat(totalElements(byProductRes)).isEqualTo(1L)
     }
+
+    private fun totalElements(res: HttpResult): Long =
+        objectMapper
+            .readTree(res.body)
+            .path("data")
+            .path("pagination")
+            .path("totalElements")
+            .asLong()
 
     private fun assertPortfolioAfterNavIncrease(investorToken: String) {
         val data = objectMapper.readTree(get("/api/v1/portfolio", investorToken).body).path("data")
@@ -180,14 +219,7 @@ class TradingAndPortfolioIntegrationTest : BaseIntegrationTest() {
         mmfId: UUID,
         goldCode: String,
     ) {
-        val partialSellRes = postSell(investorToken, mmfId, "2.00000000", "tp-mmf-psell-${UuidV7.next()}")
-        assertThat(partialSellRes.status).isEqualTo(HttpStatus.CREATED)
-        val partialData = objectMapper.readTree(partialSellRes.body).path("data")
-        assertThat(partialData.path("grossAmount").asString()).isEqualTo("240.0000")
-        assertThat(partialData.path("feeAmount").asString()).isEqualTo("0.2400")
-        assertThat(partialData.path("netAmount").asString()).isEqualTo("239.7600")
-        assertThat(partialData.path("realizedPnl").asString()).isEqualTo("39.5600")
-        assertThat(countLedgerEntries(UUID.fromString(partialData.path("ledgerTransactionId").asString()))).isEqualTo(3)
+        assertPartialSellAndIdempotency(investorToken, mmfId)
 
         val partialHolding =
             objectMapper.readTree(get("/api/v1/portfolio/holdings/$mmfId", investorToken).body).path("data")
@@ -215,6 +247,32 @@ class TradingAndPortfolioIntegrationTest : BaseIntegrationTest() {
         assertThat(closedMmf.path("realizedPnl").asString()).isEqualTo("98.9000")
     }
 
+    private fun assertPartialSellAndIdempotency(
+        investorToken: String,
+        mmfId: UUID,
+    ) {
+        val partialSellKey = "tp-mmf-psell-${UuidV7.next()}"
+        val partialSellRes = postSell(investorToken, mmfId, "2.00000000", partialSellKey)
+        assertThat(partialSellRes.status).isEqualTo(HttpStatus.CREATED)
+        val partialData = objectMapper.readTree(partialSellRes.body).path("data")
+        val partialOrderId = UUID.fromString(partialData.path("orderId").asString())
+        assertThat(partialData.path("grossAmount").asString()).isEqualTo("240.0000")
+        assertThat(partialData.path("feeAmount").asString()).isEqualTo("0.2400")
+        assertThat(partialData.path("netAmount").asString()).isEqualTo("239.7600")
+        assertThat(partialData.path("realizedPnl").asString()).isEqualTo("39.5600")
+        assertThat(countLedgerEntries(UUID.fromString(partialData.path("ledgerTransactionId").asString()))).isEqualTo(3)
+        assertThat(countOrderOutbox(partialOrderId, "SellOrderExecuted")).isEqualTo(1)
+
+        val sellReplayRes = postSell(investorToken, mmfId, "2.00000000", partialSellKey)
+        assertThat(sellReplayRes.status).isEqualTo(HttpStatus.CREATED)
+        assertThat(sellReplayRes.headers.getFirst(IdempotencyService.HEADER_IDEMPOTENCY_REPLAYED)).isEqualTo("true")
+        assertErrorCode(
+            postSell(investorToken, mmfId, "1.00000000", partialSellKey),
+            HttpStatus.UNPROCESSABLE_CONTENT,
+            "IDEMPOTENCY_KEY_CONFLICT",
+        )
+    }
+
     private fun assertWithdrawAndReconcile(
         investorToken: String,
         adminToken: String,
@@ -236,6 +294,16 @@ class TradingAndPortfolioIntegrationTest : BaseIntegrationTest() {
         investorToken: String,
         productId: UUID,
     ) {
+        assertErrorCode(
+            postJson(
+                "/api/v1/orders/buy",
+                mapOf("productId" to productId.toString(), "amount" to "50.00", "currency" to "EUR"),
+                investorToken,
+                "tp-curr-${UuidV7.next()}",
+            ),
+            HttpStatus.UNPROCESSABLE_CONTENT,
+            "CURRENCY_MISMATCH",
+        )
         assertErrorCode(
             postBuy(investorToken, productId, "10.00", "tp-min-${UuidV7.next()}"),
             HttpStatus.UNPROCESSABLE_CONTENT,
@@ -363,6 +431,22 @@ class TradingAndPortfolioIntegrationTest : BaseIntegrationTest() {
             mapOf("productId" to productId.toString(), "units" to units),
             token,
             key,
+        )
+
+    private fun countOrderOutbox(
+        orderId: UUID,
+        eventType: String,
+    ): Int =
+        checkNotNull(
+            jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*) FROM outbox_events
+                WHERE aggregate_type = 'INVESTMENT_ORDER' AND aggregate_id = ? AND event_type = ?
+                """.trimIndent(),
+                Int::class.java,
+                orderId,
+                eventType,
+            ),
         )
 
     private fun countLedgerEntries(txId: UUID): Int =

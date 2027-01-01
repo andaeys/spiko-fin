@@ -11,6 +11,8 @@ import com.spiko.fin.ledger.domain.LedgerAccountType
 import com.spiko.fin.shared.domain.AccountId
 import com.spiko.fin.shared.domain.CanonicalLockOrder
 import com.spiko.fin.shared.domain.ClockProvider
+import com.spiko.fin.shared.domain.ErrorDetail
+import com.spiko.fin.shared.domain.InsufficientFundsException
 import com.spiko.fin.shared.domain.Money
 import com.spiko.fin.shared.domain.ResourceNotFoundException
 import com.spiko.fin.shared.domain.UserId
@@ -57,6 +59,9 @@ class CashTradeSettlementService(
         )
 
     private fun settle(spec: SettlementSpec): TradeCashSettlementResult {
+        if (spec.side == TradeSide.BUY) {
+            fastFailIfInsufficientFunds(spec.userId, spec.currency, spec.netAmount)
+        }
         val ids = resolveAccountIds(spec.userId, spec.currency, includeFeeAccount = spec.feeAmount.isPositive())
         val orderedIds =
             CanonicalLockOrder.orderAccountIds(
@@ -100,6 +105,25 @@ class CashTradeSettlementService(
             investmentPoolAccount = SettledCashLeg(savedPool.id, savedPool.balance),
             feeRevenueAccount = savedFee?.let { SettledCashLeg(it.id, it.balance) },
         )
+    }
+
+    private fun fastFailIfInsufficientFunds(
+        userId: UserId,
+        currency: String,
+        requiredNet: Money,
+    ) {
+        val availableBalance = cashAccountRepositoryPort.findBalanceByUserIdAndCurrency(userId, currency) ?: return
+        if (availableBalance < requiredNet) {
+            throw InsufficientFundsException(
+                details =
+                    listOf(
+                        ErrorDetail(
+                            field = "amount",
+                            reason = "Requested $requiredNet exceeds available balance $availableBalance",
+                        ),
+                    ),
+            )
+        }
     }
 
     private fun resolveAccountIds(

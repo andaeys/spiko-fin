@@ -83,6 +83,19 @@ class TradingConcurrencyAndAtomicityIntegrationTest : BaseIntegrationTest() {
             if (testIds.isNotEmpty()) {
                 val placeholders = testIds.joinToString(",") { "?" }
                 val args = testIds.toTypedArray()
+                val orderIds =
+                    jdbcTemplate.queryForList(
+                        "SELECT id FROM investment_orders WHERE product_id IN ($placeholders)",
+                        UUID::class.java,
+                        *args,
+                    )
+                if (orderIds.isNotEmpty()) {
+                    val orderPlaceholders = orderIds.joinToString(",") { "?" }
+                    jdbcTemplate.update(
+                        "DELETE FROM outbox_events WHERE aggregate_id IN ($orderPlaceholders)",
+                        *orderIds.toTypedArray(),
+                    )
+                }
                 jdbcTemplate.update("DELETE FROM investment_orders WHERE product_id IN ($placeholders)", *args)
                 jdbcTemplate.update("DELETE FROM portfolio_holdings WHERE product_id IN ($placeholders)", *args)
                 jdbcTemplate.update("DELETE FROM product_price_history WHERE product_id IN ($placeholders)", *args)
@@ -186,13 +199,15 @@ class TradingConcurrencyAndAtomicityIntegrationTest : BaseIntegrationTest() {
 
     @Test
     fun `simulated mid-transaction crash rolls back BUY and SELL across all 7 tables atomically`() {
+        val adminToken = seedAdminAndLogin("tcr-admin-atom-${UuidV7.next()}@spiko.fin")
+        val productUuid = createProduct(adminToken, uniqueCode("ATM"), ProductType.MONEY_MARKET, "100.25000000", 10)
         val registered =
             registerUseCase.register(
                 RegisterCommand("tcr-atom-${UuidV7.next()}@spiko.fin", DEFAULT_PASSWORD, "Atomicity Trader"),
             )
         val userId = registered.user.id
         val accountId = registered.cashAccountId.value
-        val productId = ProductId(UUID.fromString("00000000-0000-7000-8000-000000000101"))
+        val productId = ProductId(productUuid)
 
         depositUseCase.deposit(DepositCommand(userId, BigDecimal("1000.00"), "USD", "tcr-dep-${UuidV7.next()}", "Seed"))
 

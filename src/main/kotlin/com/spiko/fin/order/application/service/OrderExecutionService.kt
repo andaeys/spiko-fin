@@ -28,11 +28,15 @@ import com.spiko.fin.product.domain.InvestmentProduct
 import com.spiko.fin.product.domain.ProductType
 import com.spiko.fin.shared.domain.ClockProvider
 import com.spiko.fin.shared.domain.DomainException
+import com.spiko.fin.shared.domain.ErrorDetail
+import com.spiko.fin.shared.domain.FinancialRounding
+import com.spiko.fin.shared.domain.InvalidAmountException
 import com.spiko.fin.shared.domain.LedgerTransactionId
 import com.spiko.fin.shared.domain.Money
 import com.spiko.fin.shared.domain.OrderId
 import com.spiko.fin.shared.domain.ProductId
 import com.spiko.fin.shared.domain.Quantity
+import com.spiko.fin.shared.domain.ResourceNotFoundException
 import com.spiko.fin.shared.domain.UserId
 import com.spiko.fin.shared.idempotency.IdempotencyRequest
 import com.spiko.fin.shared.idempotency.IdempotencyService
@@ -83,8 +87,10 @@ class OrderExecutionService(
             productTypeProvider = { resolvedProductType },
         ) {
             val normalizedCurrency = command.currency?.let(Money::validateCurrency)
-            val normalizedAmount = Money.of(command.amount, normalizedCurrency ?: Money.DEFAULT_CURRENCY)
-            normalizedAmount.requirePositive("amount")
+            requireMaxScale(command.amount, FinancialRounding.MONEY_SCALE, "amount")
+            val product = loadAuthoritativeProduct(command.productId) { resolvedProductType = it.name }
+            val effectiveCurrency = normalizedCurrency ?: product.currency
+            val normalizedAmount = Money.of(command.amount, effectiveCurrency).requirePositive("amount")
 
             val result =
                 idempotencyService.execute(
@@ -98,14 +104,14 @@ class OrderExecutionService(
                                     operation = OPERATION_BUY,
                                     productId = command.productId.toString(),
                                     amount = normalizedAmount.toPlainString(),
-                                    currency = normalizedCurrency,
+                                    currency = effectiveCurrency,
                                 ),
                             responseStatus = HTTP_CREATED,
                         ),
                     responseType = CachedOrderReceipt::class.java,
                 ) {
-                    val product = loadTradableProduct(command.productId) { resolvedProductType = it.name }
-                    executeClaimedBuy(command, product, normalizedCurrency)
+                    product.requireTradable()
+                    executeClaimedBuy(command, product, effectiveCurrency)
                 }
             toExecutionResult(result.body, result.replayed)
         }
@@ -121,7 +127,9 @@ class OrderExecutionService(
             idempotencyKey = command.idempotencyKey,
             productTypeProvider = { resolvedProductType },
         ) {
+            requireMaxScale(command.units, FinancialRounding.UNIT_SCALE, "units")
             val sellUnits = Quantity.of(command.units).requirePositive("units")
+            val product = loadAuthoritativeProduct(command.productId) { resolvedProductType = it.name }
 
             val result =
                 idempotencyService.execute(
@@ -140,7 +148,7 @@ class OrderExecutionService(
                         ),
                     responseType = CachedOrderReceipt::class.java,
                 ) {
-                    val product = loadTradableProduct(command.productId) { resolvedProductType = it.name }
+                    product.requireTradable()
                     executeClaimedSell(command.userId, sellUnits, product)
                 }
             toExecutionResult(result.body, result.replayed)
@@ -213,14 +221,30 @@ class OrderExecutionService(
         return CachedOrderReceipt.from(order, product, realizedPnl = sellHoldingResult.tradeRealizedPnl)
     }
 
-    private fun loadTradableProduct(
+    private fun loadAuthoritativeProduct(
         productId: ProductId,
         onLoaded: (ProductType) -> Unit,
     ): InvestmentProduct {
-        val product = getProductUseCase.getProduct(productId)
+        // Use the batch seam which queries PostgreSQL directly (bypassing the 60s Redis read cache)
+        // so order pricing, feeBps, and tradability always reflect authoritative persisted state.
+        val product =
+            getProductUseCase.getProductsByIds(listOf(productId))[productId]
+                ?: throw ResourceNotFoundException("Product '$productId' not found.")
         onLoaded(product.productType)
-        product.requireTradable()
         return product
+    }
+
+    private fun requireMaxScale(
+        value: BigDecimal,
+        maxScale: Int,
+        field: String,
+    ) {
+        if (value.stripTrailingZeros().scale() > maxScale) {
+            throw InvalidAmountException(
+                message = "Field '$field' exceeds maximum precision of $maxScale decimal places.",
+                details = listOf(ErrorDetail(field = field, reason = "At most $maxScale decimal places allowed")),
+            )
+        }
     }
 
     private fun persistLedgerAndOrder(
@@ -337,7 +361,7 @@ class OrderExecutionService(
                 put("feeAmount", order.feeAmount.toPlainString())
                 put("netAmount", order.netAmount.toPlainString())
                 put("currency", order.currency)
-                put("ledgerTransactionId", order.ledgerTransactionId?.toString() ?: "")
+                order.ledgerTransactionId?.let { put("ledgerTransactionId", it.toString()) }
                 if (realizedPnl != null) {
                     put("realizedPnl", realizedPnl.toPlainString())
                 }
@@ -394,11 +418,16 @@ class OrderExecutionService(
                 productType = productTypeProvider(),
                 outcome = OUTCOME_FAILURE,
             )
+            val sanitizedRef =
+                idempotencyKey
+                    ?.replace(CONTROL_CHAR_REGEX, "")
+                    ?.take(MAX_KEY_PREVIEW_LENGTH)
+                    ?: "missing"
             auditLogger.logFinancialEvent(
                 event = auditEventName(side),
                 outcome = OUTCOME_FAILURE,
                 actorId = userId.toString(),
-                referenceId = idempotencyKey?.take(MAX_KEY_PREVIEW_LENGTH) ?: "missing",
+                referenceId = sanitizedRef,
                 details = mapOf("errorCode" to ex.errorCode.name, "side" to side.name),
             )
             throw ex
@@ -509,5 +538,6 @@ class OrderExecutionService(
         private const val OUTCOME_FAILURE = "failure"
         private const val UNKNOWN_PRODUCT_TYPE = "UNKNOWN"
         private const val MAX_KEY_PREVIEW_LENGTH = 64
+        private val CONTROL_CHAR_REGEX = Regex("[\\r\\n\\t\\p{Cntrl}]")
     }
 }

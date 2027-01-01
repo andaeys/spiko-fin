@@ -135,21 +135,17 @@ class CashTradeSettlementServiceTest {
     }
 
     @Test
-    fun `settleBuy rejects insufficient user funds and frozen account`() {
-        stubAccountResolution(includeFee = true)
-        every { cashAccountRepositoryPort.findAllByIdsForUpdate(any()) } returns
-            linkedMapOf(
-                poolAccountId to systemAccount(poolAccountId, LedgerAccountType.SYSTEM_INVESTMENT_POOL, "0.0000"),
-                feeAccountId to systemAccount(feeAccountId, LedgerAccountType.SYSTEM_FEE_REVENUE, "0.0000"),
-                userAccountId to userCash(balance = "50.0000"),
-            )
+    fun `settleBuy rejects insufficient user funds without locking system accounts and rejects frozen account`() {
+        stubAccountResolution(includeFee = true, userBalanceSnapshot = "50.0000")
 
         assertThatThrownBy {
             service.settleBuy(
                 SettleBuyCashCommand(userId, Money.of("100.0000"), Money.of("0.2500")),
             )
         }.isInstanceOf(InsufficientFundsException::class.java)
+        verify(exactly = 0) { cashAccountRepositoryPort.findAllByIdsForUpdate(any()) }
 
+        stubAccountResolution(includeFee = true, userBalanceSnapshot = "500.0000")
         every { cashAccountRepositoryPort.findAllByIdsForUpdate(any()) } returns
             linkedMapOf(
                 poolAccountId to systemAccount(poolAccountId, LedgerAccountType.SYSTEM_INVESTMENT_POOL, "0.0000"),
@@ -166,6 +162,7 @@ class CashTradeSettlementServiceTest {
 
     @Test
     fun `missing user or system accounts throw ResourceNotFoundException`() {
+        every { cashAccountRepositoryPort.findBalanceByUserIdAndCurrency(userId, "USD") } returns null
         every { cashAccountRepositoryPort.findIdByUserIdAndCurrency(userId, "USD") } returns null
 
         assertThatThrownBy {
@@ -204,7 +201,12 @@ class CashTradeSettlementServiceTest {
         }.isInstanceOf(InvalidAmountException::class.java)
     }
 
-    private fun stubAccountResolution(includeFee: Boolean) {
+    private fun stubAccountResolution(
+        includeFee: Boolean,
+        userBalanceSnapshot: String = "1000.0000",
+    ) {
+        every { cashAccountRepositoryPort.findBalanceByUserIdAndCurrency(userId, "USD") } returns
+            Money.of(userBalanceSnapshot, "USD")
         every { cashAccountRepositoryPort.findIdByUserIdAndCurrency(userId, "USD") } returns userAccountId
         every {
             cashAccountRepositoryPort.findSystemAccountId(LedgerAccountType.SYSTEM_INVESTMENT_POOL, "USD")

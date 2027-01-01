@@ -23,6 +23,7 @@ import com.spiko.fin.shared.domain.AccountId
 import com.spiko.fin.shared.domain.BelowMinimumAmountException
 import com.spiko.fin.shared.domain.ClockProvider
 import com.spiko.fin.shared.domain.IdempotencyKeyConflictException
+import com.spiko.fin.shared.domain.InvalidAmountException
 import com.spiko.fin.shared.domain.LedgerTransactionId
 import com.spiko.fin.shared.domain.Money
 import com.spiko.fin.shared.domain.ProductId
@@ -100,7 +101,7 @@ class OrderExecutionServiceTest {
     fun `buy executes in canonical lock order with 3 balanced ledger legs and publishes outbox`() {
         val product = sampleProduct(feeBps = 25)
         val ledgerSlot = slot<PostLedgerTransactionCommand>()
-        every { getProductUseCase.getProduct(productId) } returns product
+        every { getProductUseCase.getProductsByIds(listOf(productId)) } returns mapOf(productId to product)
         every { tradeCashSettlementPort.settleBuy(any()) } returns
             TradeCashSettlementResult(
                 userAccount = SettledCashLeg(userAccountId, Money.of("498.7500")),
@@ -130,6 +131,8 @@ class OrderExecutionServiceTest {
         assertThat(ledgerSlot.captured.entries.filter { it.entryType == LedgerEntryType.DEBIT }).hasSize(1)
         assertThat(ledgerSlot.captured.entries.filter { it.entryType == LedgerEntryType.CREDIT }).hasSize(2)
 
+        verify(exactly = 1) { getProductUseCase.getProductsByIds(listOf(productId)) }
+        verify(exactly = 0) { getProductUseCase.getProduct(any()) }
         verifyOrder {
             tradeCashSettlementPort.settleBuy(any())
             updateHoldingPort.applyBuy(any())
@@ -146,7 +149,7 @@ class OrderExecutionServiceTest {
     fun `buy on zero-fee product posts 2 balanced ledger legs omitting zero fee entry`() {
         val product = sampleProduct(feeBps = 0)
         val ledgerSlot = slot<PostLedgerTransactionCommand>()
-        every { getProductUseCase.getProduct(productId) } returns product
+        every { getProductUseCase.getProductsByIds(listOf(productId)) } returns mapOf(productId to product)
         every { tradeCashSettlementPort.settleBuy(any()) } returns
             TradeCashSettlementResult(
                 userAccount = SettledCashLeg(userAccountId, Money.of("500.0000")),
@@ -170,7 +173,7 @@ class OrderExecutionServiceTest {
     fun `sell executes canonically with 3-leg ledger and returns realized PnL`() {
         val product = sampleProduct(nav = "150.00000000", feeBps = 25)
         val ledgerSlot = slot<PostLedgerTransactionCommand>()
-        every { getProductUseCase.getProduct(productId) } returns product
+        every { getProductUseCase.getProductsByIds(listOf(productId)) } returns mapOf(productId to product)
         every { tradeCashSettlementPort.settleSell(any()) } returns
             TradeCashSettlementResult(
                 userAccount = SettledCashLeg(userAccountId, Money.of("598.5000")),
@@ -205,13 +208,15 @@ class OrderExecutionServiceTest {
 
     @Test
     fun `suspended product, below minimum, and idempotency conflict record failure metrics and rethrow`() {
-        every { getProductUseCase.getProduct(productId) } returns sampleProduct(status = ProductStatus.SUSPENDED)
+        every { getProductUseCase.getProductsByIds(listOf(productId)) } returns
+            mapOf(productId to sampleProduct(status = ProductStatus.SUSPENDED))
         assertThatThrownBy {
             service.buy(BuyOrderCommand(userId, productId, BigDecimal("100.0000"), "USD", "idem-susp"))
         }.isInstanceOf(ProductNotTradableException::class.java)
         verify { fintechMetrics.recordOrder("BUY", "MUTUAL_FUND", "failure") }
 
-        every { getProductUseCase.getProduct(productId) } returns sampleProduct(minAmount = "100.0000")
+        every { getProductUseCase.getProductsByIds(listOf(productId)) } returns
+            mapOf(productId to sampleProduct(minAmount = "100.0000"))
         assertThatThrownBy {
             service.buy(BuyOrderCommand(userId, productId, BigDecimal("50.0000"), "USD", "idem-min"))
         }.isInstanceOf(BelowMinimumAmountException::class.java)
@@ -220,7 +225,20 @@ class OrderExecutionServiceTest {
         assertThatThrownBy {
             service.sell(SellOrderCommand(userId, productId, BigDecimal("1.00000000"), "idem-conflict"))
         }.isInstanceOf(IdempotencyKeyConflictException::class.java)
-        verify { fintechMetrics.recordOrder("SELL", "UNKNOWN", "failure") }
+        verify { fintechMetrics.recordOrder("SELL", "MUTUAL_FUND", "failure") }
+    }
+
+    @Test
+    fun `excess decimal precision on direct port calls is rejected before idempotency hashing`() {
+        assertThatThrownBy {
+            service.buy(BuyOrderCommand(userId, productId, BigDecimal("100.00001"), "USD", "idem-scale-buy"))
+        }.isInstanceOf(InvalidAmountException::class.java)
+
+        assertThatThrownBy {
+            service.sell(SellOrderCommand(userId, productId, BigDecimal("1.000000001"), "idem-scale-sell"))
+        }.isInstanceOf(InvalidAmountException::class.java)
+
+        verify(exactly = 0) { idempotencyService.execute<Any>(any(), any(), any()) }
     }
 
     private fun sampleProduct(
