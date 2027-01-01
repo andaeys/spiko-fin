@@ -240,7 +240,7 @@ All Docker Compose ports bind strictly to loopback (`127.0.0.1`).
 | :--- | :--- | :--- |
 | **`spiko-fin` API** | `http://127.0.0.1:8080` | Base REST API (`/api/v1/**`). |
 | **Swagger UI** | `http://127.0.0.1:8080/swagger-ui.html` | Interactive OpenAPI 3.1 UI (disabled in `prod`). Spec at `/v3/api-docs`. |
-| **Actuator Health & Probes** | `http://127.0.0.1:8080/actuator/health` | Public probes at `/actuator/health/liveness` and `/actuator/health/readiness`. (`info` & `metrics` exposed but require auth.) |
+| **Actuator Health & Probes** | `http://127.0.0.1:8080/actuator/health` | Public probes at `/actuator/health/liveness` and `/actuator/health/readiness`. (`info` & `metrics` require `ADMIN` role.) |
 | **Grafana UI** | `http://127.0.0.1:3000` | Anonymous Admin enabled locally (`admin` / `admin`). Pre-provisioned `spiko-fin-overview` 16-panel dashboard. |
 | **OTLP Collector (gRPC / HTTP)** | `127.0.0.1:4317` / `127.0.0.1:4318` | Receivers inside `spiko-fin-otel-lgtm`. |
 | **PostgreSQL 17** | `127.0.0.1:5433` | Host port mapped to container `:5432` (db `spiko_fin`, user `spiko`). |
