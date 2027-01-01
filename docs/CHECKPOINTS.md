@@ -23,19 +23,20 @@ This file records verified phase checkpoints on branch `main` so you can audit p
 - **Zero-Touch Guarantees**: Zero production changes to `auth/**`, `product/**`, `SecurityConfig.kt`, `RateLimitingFilter.kt`, `FintechMetrics.kt`, `ErrorCode.kt`, or `DomainException.kt`.
 
 ### Verification Snapshot
-- **Build & Automated Gates (`./gradlew check jacocoTestReport jacocoTestCoverageVerification bootJar`)**: Passed (Ktlint `0`, Detekt `0`, ArchUnit `6/6`, JUnit 5, Testcontainers, JaCoCo `>= 90%`, `bootJar`).
-- **Tests**: `287/287` passed (`0` failed, `0` skipped) — ArchUnit (`6`), Unit (`186`), WebMvc Slice (`58`), Testcontainers Integration (`37`). Phase 7 added `52` tests across 11 suites.
+- **Build & Automated Gates (`.\scripts\pre-pr-review.ps1` / `./gradlew clean check jacocoTestReport jacocoTestCoverageVerification bootJar`)**: Passed (Ktlint `0`, Detekt `0`, ArchUnit `6/6`, JUnit 5, Testcontainers, JaCoCo `>= 90%`, `bootJar`, Stage B 4-Pillar review: `0` Critical / `0` High / `0` blocking Medium remaining).
+- **Tests**: `288/288` passed (`0` failed, `0` skipped) — ArchUnit (`6`), Unit (`187`), WebMvc Slice (`58`), Testcontainers Integration (`37`). Phase 7 added `53` tests across 11 suites.
 - **JaCoCo Line Coverage**:
   - `order/domain`: `97.1%` (`100/103`)
-  - `order/application/service`: `99.7%` (`333/334`)
+  - `order/application/service`: `99.1%` (`347/350`)
   - `order/adapter/out/persistence`: `100.0%` (`76/76`)
-  - `order/adapter/in/web`: `96.1%` (`146/152`)
+  - `order/adapter/in/web`: `96.7%` (`147/152`)
   - `portfolio/domain`: `99.5%` (`206/207`)
   - `portfolio/application/service`: `98.0%` (`50/51`)
   - `portfolio/adapter/out/persistence`: `93.0%` (`66/71`)
   - `portfolio/adapter/in/web`: `100.0%` (`79/79`)
-  - `account/application/service`: `98.5%` (`318/323`)
-  - Overall Total: `96.0%` (`4864/5065`)
+  - `account/application/service`: `98.5%` (`328/333`)
+  - `account/adapter/out/persistence`: `94.9%` (`75/79`)
+  - Overall Total: `96.0%` (`4895/5097`)
 
 ### Documentation
 - [PHASE7_TRADING_PORTFOLIO_DOCUMENTATION.md](./PHASE7_TRADING_PORTFOLIO_DOCUMENTATION.md) — hexagonal architecture, 3-leg/2-leg accounting, canonical lock ordering & first-buy race diagram, cost-basis & P&L math, REST API & RBAC matrix, and observability signals.

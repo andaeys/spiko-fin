@@ -171,21 +171,23 @@ All routes require a verified RS256 Bearer JWT with `ROLE_INVESTOR` (`ADMIN` and
 
 ## 7. Verification Snapshot
 
-- **Build & Automated Gates (`./gradlew check jacocoTestReport jacocoTestCoverageVerification bootJar`)**: Passed (Ktlint `0`, Detekt `0`, ArchUnit `6/6`, JUnit 5, Testcontainers, JaCoCo `>= 90%`, `bootJar`).
-- **Tests**: `287/287` passed (`0` failed, `0` skipped) — ArchUnit (`6`), Unit (`186`), WebMvc Slice (`58`), Testcontainers Integration (`37`).
-  - Phase 7 suites (`52` tests): `CashTradeSettlementServiceTest` (`6`), `PortfolioHoldingDomainTest` (`7`), `PortfolioServiceTest` (`5`), `PricingCalculatorTest` (`11`), `InvestmentOrderDomainTest` (`2`), `OrderExecutionServiceTest` (`4`), `OrderQueryServiceTest` (`3`), `OrderControllerWebMvcTest` (`6`), `PortfolioControllerWebMvcTest` (`3`), `TradingAndPortfolioIntegrationTest` (`2`), `TradingConcurrencyAndAtomicityIntegrationTest` (`3`).
+- **Build & Automated Gates (`.\scripts\pre-pr-review.ps1` / `./gradlew clean check jacocoTestReport jacocoTestCoverageVerification bootJar`)**: Passed (Ktlint `0`, Detekt `0`, ArchUnit `6/6`, JUnit 5, Testcontainers, JaCoCo `>= 90%`, `bootJar`, Stage B 4-Pillar review: `0` Critical / `0` High / `0` blocking Medium remaining).
+- **Tests**: `288/288` passed (`0` failed, `0` skipped) — ArchUnit (`6`), Unit (`187`), WebMvc Slice (`58`), Testcontainers Integration (`37`).
+  - Phase 7 suites (`53` tests): `CashTradeSettlementServiceTest` (`6`), `PortfolioHoldingDomainTest` (`7`), `PortfolioServiceTest` (`5`), `PricingCalculatorTest` (`11`), `InvestmentOrderDomainTest` (`2`), `OrderExecutionServiceTest` (`5`), `OrderQueryServiceTest` (`3`), `OrderControllerWebMvcTest` (`6`), `PortfolioControllerWebMvcTest` (`3`), `TradingAndPortfolioIntegrationTest` (`2`), `TradingConcurrencyAndAtomicityIntegrationTest` (`3`).
 - **JaCoCo Line Coverage**:
   - `order/domain`: `97.1%` (`100/103`)
-  - `order/application/service`: `99.7%` (`333/334`)
+  - `order/application/service`: `99.1%` (`347/350`)
   - `order/application/port/in`: `97.5%` (`39/40`)
   - `order/application/port/out`: `100.0%` (`8/8`)
   - `order/adapter/out/persistence`: `100.0%` (`76/76`)
-  - `order/adapter/in/web`: `96.1%` (`146/152`)
+  - `order/adapter/in/web`: `96.7%` (`147/152`)
   - `portfolio/domain`: `99.5%` (`206/207`)
   - `portfolio/application/service`: `98.0%` (`50/51`)
   - `portfolio/adapter/out/persistence`: `93.0%` (`66/71`)
   - `portfolio/adapter/in/web`: `100.0%` (`79/79`)
-  - `account/application/service`: `98.5%` (`318/323`)
+  - `account/application/service`: `98.5%` (`328/333`)
   - `account/application/port/in`: `90.5%` (`57/63`)
-  - Overall Total: `96.0%` (`4864/5065`)
+  - `account/adapter/out/persistence`: `94.9%` (`75/79`)
+  - Overall Total: `96.0%` (`4895/5097`)
+- **Stage B Hardening Resolved**: Authoritative non-cached DB product lookup on trade execution (`getProductsByIds`), canonical currency hashing on `BUY` idempotency plus direct-port decimal scale guards, scalar unlocked balance fast-fail (`findBalanceByUserIdAndCurrency`) avoiding global system-account locks and Hibernate L1 cache pollution, outbox/control-char hygiene, and isolated integration test cleanup. Deferred non-blocking items for Phase 8: extra `V5` DB `CHECK` constraints, `portfolio_holdings` explicit currency column/projection, and proportional partial-sell rounding drift documentation.
 - **Zero Modifications**: `auth/**` and `product/**` production code untouched; zero `RoundingMode`/`BigDecimal.setScale` outside `FinancialRounding`; zero `Double`/`Float`.
