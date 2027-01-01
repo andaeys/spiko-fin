@@ -134,7 +134,7 @@ spiko-fin/
     │   ├── resources/
     │   │   ├── application.yml                    # Shared base configuration (Virtual Threads, JPA validate, OTel, JSON)
     │   │   ├── application-local.yml              # Local dev defaults (readable colored logs, 100% trace sampling)
-    │   │   ├── application-prod.yml               # Production profile (ECS JSON logs, strict CORS/TLS, tuned pools)
+    │   │   ├── application-prod.yml               # Production profile (ECS JSON logs, DB/Redis TLS defaults, Swagger disabled)
     │   │   ├── logback-spring.xml                 # Console + OTLP Logback appender + PII masking converter
     │   │   └── db/migration/                      # Versioned Flyway SQL migrations
     │   │       ├── V1__create_auth_tables.sql

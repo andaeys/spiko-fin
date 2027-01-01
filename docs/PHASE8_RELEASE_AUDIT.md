@@ -47,11 +47,11 @@ All findings originate from the read-only baseline (`0e91789`) 4-pillar audit ac
 
 | Method | Path | Allowed Roles | BOLA Check (`@CurrentUser` JWT `sub`) | Idempotency-Key | Rate Limit Bucket & Key |
 |---|---|---|---|---|---|
-| `POST` | `/api/v1/auth/register` | `permitAll` | N/A (creates `INVESTOR`) | No | `auth` (20/m, `ip:*`) |
-| `POST` | `/api/v1/auth/login` | `permitAll` | N/A (Argon2id + dummy hash) | No | `auth` (20/m, `ip:*`) |
-| `POST` | `/api/v1/auth/refresh` | `permitAll` | Token family theft detection | No | `auth` (20/m, `ip:*`) |
-| `POST` | `/api/v1/auth/logout` | Any authenticated | Ownership check on optional `refreshToken` | No | `auth` (20/m, `user:<sub>`) |
-| `GET` | `/api/v1/auth/me` | Any authenticated | Strict JWT `sub` | No | `auth` (20/m, `user:<sub>`) |
+| `POST` | `/api/v1/auth/register` | `permitAll` | N/A (creates `INVESTOR`) | No | `auth` (20/m, forced `ip:*`; local fallback on Redis outage) |
+| `POST` | `/api/v1/auth/login` | `permitAll` | N/A (Argon2id + dummy hash) | No | `auth` (20/m, forced `ip:*`; local fallback on Redis outage) |
+| `POST` | `/api/v1/auth/refresh` | `permitAll` | Token family theft detection | No | `auth` (20/m, forced `ip:*`; local fallback on Redis outage) |
+| `POST` | `/api/v1/auth/logout` | Any authenticated | Ownership check on optional `refreshToken` | No | `auth` (20/m, `user:<sub>`; local fallback on Redis outage) |
+| `GET` | `/api/v1/auth/me` | Any authenticated | Strict JWT `sub` | No | `auth` (20/m, `user:<sub>`; local fallback on Redis outage) |
 | `GET` | `/api/v1/accounts/me` | `INVESTOR` | Strict JWT `sub` | No | `default` (120/m, `user:<sub>`) |
 | `POST` | `/api/v1/accounts/deposit` | `INVESTOR` | Strict JWT `sub` | **Required** | `default` (120/m, `user:<sub>`) |
 | `POST` | `/api/v1/accounts/withdraw` | `INVESTOR` | Strict JWT `sub` | **Required** | `default` (120/m, `user:<sub>`) |

@@ -50,6 +50,13 @@ server:
   port: ${SERVER_PORT:8080}
   shutdown: graceful
   forward-headers-strategy: ${SPIKO_FORWARD_HEADERS_STRATEGY:none}
+  max-http-request-header-size: 8KB
+  tomcat:
+    max-parameter-count: 1000
+    max-swallow-size: 1MB
+    connection-timeout: 15s
+    # When deploying behind a reverse proxy with forward-headers-strategy=native,
+    # explicitly restrict server.tomcat.remoteip.internal-proxies to trusted proxy CIDRs.
   error:
     whitelabel:
       enabled: false
@@ -110,8 +117,15 @@ spiko:
     auth-max-requests: ${SPIKO_RATE_LIMIT_AUTH_MAX:20}
     order-max-requests: ${SPIKO_RATE_LIMIT_ORDER_MAX:60}
   security:
+    http:
+      max-request-body-bytes: ${SPIKO_HTTP_MAX_REQUEST_BODY_BYTES:1048576}
+    argon2:
+      max-concurrency: ${SPIKO_ARGON2_MAX_CONCURRENCY:8}
+      acquire-timeout-ms: ${SPIKO_ARGON2_ACQUIRE_TIMEOUT_MS:2000}
     jwt:
       issuer: ${SPIKO_JWT_ISSUER:spiko-fin}
+      audience: ${SPIKO_JWT_AUDIENCE:spiko-fin-api}
+      clock-skew-seconds: ${SPIKO_JWT_CLOCK_SKEW_SECONDS:30}
       access-token-ttl: ${SPIKO_JWT_ACCESS_TTL:15m}
       refresh-token-ttl: ${SPIKO_JWT_REFRESH_TTL:7d}
       public-key-pem: ${SPIKO_JWT_PUBLIC_KEY_PEM:}

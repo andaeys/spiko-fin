@@ -15,6 +15,14 @@ plugins {
 group = "com.spiko.fin"
 version = "0.1.0-SNAPSHOT"
 
+// Override Spring Boot 4.1.4 BOM entries for patched transitive libraries:
+// - tools.jackson BOM 3.1.9 -> 3.1.10 (CVE-2026-142547)
+// - commons-lang3 3.20.0 -> 3.22.0 (prevent springdoc downgrade)
+extra["jackson-bom.version"] = libs.versions.jackson.get()
+extra["commons-lang3.version"] =
+    libs.versions.commons.lang3
+        .get()
+
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(21)
