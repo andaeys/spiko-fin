@@ -1,6 +1,8 @@
 package com.spiko.fin.shared.persistence
 
 import java.sql.SQLException
+import java.util.Collections
+import java.util.IdentityHashMap
 
 /**
  * Walks the Throwable cause chain using standard JDK [SQLException] (without importing any
@@ -15,7 +17,7 @@ object SqlStateExtractor {
     private const val MAX_CAUSE_DEPTH = 16
 
     fun findSqlState(root: Throwable): String? {
-        val visited = mutableSetOf<Throwable>()
+        val visited = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
         var current: Throwable? = root
         while (current != null && visited.add(current) && visited.size <= MAX_CAUSE_DEPTH) {
             if (current is SQLException && !current.sqlState.isNullOrBlank()) {
