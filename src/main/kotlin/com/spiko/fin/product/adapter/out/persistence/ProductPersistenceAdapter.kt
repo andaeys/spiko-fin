@@ -56,7 +56,11 @@ class ProductPersistenceAdapter(
 
     override fun findByIdForShare(productId: ProductId): InvestmentProduct? {
         PostgresLockTimeout.apply(entityManager)
-        return investmentProductJpaRepository.findByIdForShare(productId.value)?.toDomain()
+        val entity = investmentProductJpaRepository.findByIdForShare(productId.value) ?: return null
+        // Refresh under the held FOR SHARE lock so any pre-lock L1-cached entity cannot return stale
+        // currentNav, feeBps, or status values after a concurrent admin update commits.
+        entityManager.refresh(entity)
+        return entity.toDomain()
     }
 
     override fun findAllByIds(productIds: Collection<ProductId>): Map<ProductId, InvestmentProduct> {

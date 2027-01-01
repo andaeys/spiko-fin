@@ -9,6 +9,8 @@ import com.spiko.fin.order.application.port.`in`.BuyOrderCommand
 import com.spiko.fin.order.application.port.`in`.BuyProductUseCase
 import com.spiko.fin.order.application.port.`in`.SellOrderCommand
 import com.spiko.fin.order.application.port.`in`.SellProductUseCase
+import com.spiko.fin.product.application.port.`in`.GetProductUseCase
+import com.spiko.fin.product.domain.ProductStatus
 import com.spiko.fin.product.domain.ProductType
 import com.spiko.fin.shared.domain.ProductId
 import com.spiko.fin.shared.domain.UuidV7
@@ -26,6 +28,7 @@ import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.security.crypto.password.PasswordEncoder
+import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.support.TransactionTemplate
 import tools.jackson.databind.ObjectMapper
 import java.math.BigDecimal
@@ -63,6 +66,9 @@ class TradingConcurrencyAndAtomicityIntegrationTest : BaseIntegrationTest() {
 
     @Autowired
     private lateinit var reconcileLedgerUseCase: ReconcileLedgerUseCase
+
+    @Autowired
+    private lateinit var getProductUseCase: GetProductUseCase
 
     @BeforeEach
     fun resetRateLimitBuckets() {
@@ -195,6 +201,42 @@ class TradingConcurrencyAndAtomicityIntegrationTest : BaseIntegrationTest() {
         val holdingData = objectMapper.readTree(get("/api/v1/portfolio/holdings/$productId", investorToken).second)
         assertThat(holdingData.path("data").path("units").asString()).isEqualTo("0.00000000")
         assertThat(reconcileLedgerUseCase.reconcile().balanced).isTrue()
+    }
+
+    @Test
+    fun `getAuthoritativeProductForShare refreshes L1-cached product after concurrent NAV and status update`() {
+        val adminToken = seedAdminAndLogin("tcr-admin-l1-${UuidV7.next()}@spiko.fin")
+        val productUuid = createProduct(adminToken, uniqueCode("L1R"), ProductType.BOND, "100.00000000", 10)
+        val productId = ProductId(productUuid)
+        val requiresNew =
+            TransactionTemplate(checkNotNull(transactionTemplate.transactionManager)).apply {
+                propagationBehavior = TransactionDefinition.PROPAGATION_REQUIRES_NEW
+            }
+
+        transactionTemplate.executeWithoutResult {
+            // Simulate OrderExecutionService pre-loading the product into Hibernate's L1 cache before locking.
+            val initial = checkNotNull(getProductUseCase.getProductsByIds(listOf(productId))[productId])
+            assertThat(initial.currentNav).isEqualByComparingTo("100.00000000")
+            assertThat(initial.status).isEqualTo(ProductStatus.ACTIVE)
+
+            // Commit a concurrent admin NAV + status update on a separate PostgreSQL transaction.
+            requiresNew.executeWithoutResult {
+                jdbcTemplate.update(
+                    "UPDATE investment_products SET current_nav = ?, fee_bps = ?, status = ?, version = version + 1 " +
+                        "WHERE id = ?",
+                    BigDecimal("125.00000000"),
+                    25,
+                    ProductStatus.SUSPENDED.name,
+                    productUuid,
+                )
+            }
+
+            // FOR SHARE must return the freshly committed row, never the stale L1-cached entity.
+            val locked = getProductUseCase.getAuthoritativeProductForShare(productId)
+            assertThat(locked.currentNav).isEqualByComparingTo("125.00000000")
+            assertThat(locked.feeBps).isEqualTo(25)
+            assertThat(locked.status).isEqualTo(ProductStatus.SUSPENDED)
+        }
     }
 
     @Test
