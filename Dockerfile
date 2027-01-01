@@ -1,4 +1,18 @@
-FROM eclipse-temurin:21-jre-alpine
+FROM eclipse-temurin:21-jdk-alpine AS builder
+
+WORKDIR /workspace
+
+# Copy Gradle wrapper and build configuration first to maximize layer caching
+COPY gradlew settings.gradle.kts build.gradle.kts ./
+COPY gradle/ gradle/
+RUN chmod +x gradlew \
+    && ./gradlew dependencies --no-daemon || true
+
+# Copy application source and assemble the executable Spring Boot JAR
+COPY src/ src/
+RUN ./gradlew bootJar -x test -x ktlintCheck -x detekt --no-daemon
+
+FROM eclipse-temurin:21-jre-alpine AS runtime
 
 RUN apk add --no-cache curl \
     && addgroup -g 1001 -S spiko \
@@ -6,7 +20,7 @@ RUN apk add --no-cache curl \
 
 WORKDIR /app
 
-COPY build/libs/spiko-fin-*.jar /app/spiko-fin.jar
+COPY --from=builder /workspace/build/libs/spiko-fin-*.jar /app/spiko-fin.jar
 RUN chown -R spiko:spiko /app
 
 USER spiko
