@@ -4,6 +4,40 @@ This file records verified phase checkpoints on branch `main` so you can audit p
 
 ---
 
+## Checkpoint 8 — Phase 8: Full-System Stress Verification, Grafana Dashboard & Release Hardening
+- **Git Tag**: `v1.0.0` *(pending final PR approval, merge, and version bump from `0.1.0-SNAPSHOT`)*
+- **Branch**: `chore/phase-8-release-hardening`
+- **Date**: `2027-01-01`
+
+### Implemented Capabilities
+- **Database Hardening (`V7` + Portfolio Persistence)**:
+  - `V7__harden_orders_and_portfolio_constraints.sql`: `chk_investment_orders_status`, `chk_investment_orders_currency`, `chk_investment_orders_net_amount`, `chk_investment_orders_executed_ledger_tx`, partial index `idx_investment_orders_ledger_tx_id`, `portfolio_holdings.currency` (`VARCHAR(3) NOT NULL DEFAULT 'USD'`, backfilled from `investment_products`), `chk_portfolio_holdings_currency`, and `chk_portfolio_holdings_zero_unit_consistency`.
+  - Wired `currency` column through `PortfolioHoldingJpaEntity`, `PortfolioHoldingJpaRepository.insertEmptyIfAbsent`, and `HoldingPersistenceAdapter`.
+- **Full-Repository 4-Pillar Audit Hardening (`fc09d4d`)**:
+  - `RateLimitingFilter` + `SecurityConfig`: moved rate limiter inside Spring Security after Bearer JWT authentication (`FilterRegistrationBean(isEnabled = false)`), verified `user:<sub-uuid>` keying (ignoring `AnonymousAuthenticationToken`), normalized paths (collapsing duplicate slashes & stripping matrix params `;...`), and fixed exact `/api/v1/orders` & `/api/v1/auth` bucket matching.
+  - Restricted `/actuator/info`, `/actuator/metrics`, `/actuator/metrics/**` to `ROLE_ADMIN` and non-`ACTIVE` `GET /api/v1/products?status=...` filters to `ROLE_ADMIN` (preserving existing admin contracts).
+  - `OutboxEventEntity` extends `PersistableUuidEntity`; `OutboxEventPublisher.publish()` adds `rollbackFor = [Throwable::class]`.
+  - `GlobalExceptionHandler` inspects JDK `SQLException.sqlState` (`23514`/`23502`/`23503` -> logged `ERROR` + safe `500`, `23505` -> `409`).
+  - Shared `AuditLogger.sanitizeReferenceId()` reused by `CashAccountService` and `OrderExecutionService`; `RefreshTokenPersistenceAdapter` reuses `PostgresLockTimeout.apply()`; `Dockerfile` hardens JAR permissions to `root:spiko 0440`.
+- **Multi-Stage Docker, 16-Panel Grafana Dashboard & Documentation**:
+  - Multi-stage Alpine `Dockerfile` (`eclipse-temurin:21-jdk-alpine` -> `21-jre-alpine`, `412 MB`, non-root `spiko:spiko`, read-only JAR) & deny-list `.dockerignore`.
+  - 5-row, 16-data-panel `docker/grafana/dashboards/spiko-fin-overview.json` (`version: 3`), live-verified against Prometheus in `otel-lgtm` (fixed Panel 12 `jvm_threads_live` / `jvm_threads_daemon`).
+  - Added `README.md` (architecture, quickstart, env matrix, curl cookbook), Phase 7 subsection 4.1 (partial-sell rounding drift), and `docs/PHASE8_RELEASE_AUDIT.md`.
+- **Full-System Stress Testing (`FullSystemStressIntegrationTest`)**:
+  - 40 concurrent mixed investor + admin ops against Testcontainers PG 17 + Redis 7 (`0` 5xx, `0` PG deadlocks, wallet == ledger sums, holding invariants, `reconcile().balanced == true`, exact `FintechMetrics` deltas) plus rolled-back V7 CHECK constraint probes.
+
+### Verification Snapshot
+- **Build & Automated Gates (`.\gradlew.bat clean check jacocoTestReport jacocoTestCoverageVerification bootJar`)**: Passed (Ktlint `0`, Detekt `0`, ArchUnit `6/6`, JUnit 5, Testcontainers, JaCoCo `>= 90%`, `bootJar`).
+- **Tests**: `295/295` passed (`0` failed, `0` skipped) across `52` suites — ArchUnit (`6`), Unit (`188`), WebMvc Slice (`62`), Testcontainers Integration (`39`).
+- **JaCoCo Line Coverage**: Overall `96.1%` (`4949/5149`) — see [PHASE8_RELEASE_AUDIT.md](./PHASE8_RELEASE_AUDIT.md) for the full package breakdown.
+- **Live Docker / Grafana / Prometheus Smoke Test**: Passed (`spiko-fin:local` `412 MB`, health/liveness/readiness/Swagger/RBAC/cookbook/idempotency/Redis `user:*` keys, Grafana `16` data panels, `25/29` live PromQL metrics verified).
+
+### Documentation
+- [PHASE8_RELEASE_AUDIT.md](./PHASE8_RELEASE_AUDIT.md) — 4-pillar audit log, resolution statuses, updated RBAC & rate-limit matrix, V7 hardening, stress/Docker/Grafana/Prometheus evidence, and Stage A JaCoCo table.
+- [README.md](../README.md) — release quickstart, architecture diagram, profile/env matrix, and complete curl cookbook.
+
+---
+
 ## Checkpoint 7 — Phase 7: Trading Engine (`order`) & Portfolio Analytics (`portfolio`)
 - **Git Tag**: `phase-7-trading-portfolio` *(to be tagged on `main` after PR approval & merge)*
 - **Branch**: `feat/phase-7-trading-portfolio`
@@ -229,6 +263,6 @@ git reset --hard phase-2-checkpoint
 
 ---
 
-## Next Up — Phase 8 (`chore/phase-8-release-hardening`)
-- Follow [DEVELOPMENT_WORKFLOW.md](./DEVELOPMENT_WORKFLOW.md) to branch `chore/phase-8-release-hardening` from `main` after the Phase 7 PR is approved & merged on GitHub.
-- Finalize production polish, Grafana dashboard provisioning, Docker image build verification, README quickstart/cookbook, full-system stress verification, and final repository 4-Pillar Audit.
+## Next Up — Release Candidate Review & `v1.0.0` Tagging
+- Complete Stage B PR review on `chore/phase-8-release-hardening` and verify GitHub Actions CI passes.
+- After final user approval, decide on bumping `build.gradle.kts` from `0.1.0-SNAPSHOT` to `1.0.0`, merge to `main`, and tag `v1.0.0`.

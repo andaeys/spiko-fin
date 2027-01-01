@@ -323,12 +323,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "jvm_threads_live_threads{service_name=\"spiko-fin\"}",
+          "expr": "jvm_threads_live{service_name=\"spiko-fin\"}",
           "legendFormat": "live threads"
         },
         {
           "refId": "B",
-          "expr": "jvm_threads_daemon_threads{service_name=\"spiko-fin\"}",
+          "expr": "jvm_threads_daemon{service_name=\"spiko-fin\"}",
           "legendFormat": "daemon threads"
         },
         {
