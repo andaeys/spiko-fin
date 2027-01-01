@@ -1,12 +1,14 @@
 package com.spiko.fin.shared.config
 
 import com.spiko.fin.shared.web.CorrelationIdFilter
+import com.spiko.fin.shared.web.RateLimitingFilter
 import com.spiko.fin.shared.web.RestAccessDeniedHandler
 import com.spiko.fin.shared.web.RestAuthenticationEntryPoint
 import jakarta.servlet.FilterChain
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.slf4j.MDC
+import org.springframework.boot.web.servlet.FilterRegistrationBean
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.http.HttpMethod
@@ -21,6 +23,7 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter
 import org.springframework.security.web.SecurityFilterChain
+import org.springframework.security.web.access.intercept.AuthorizationFilter
 import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter
 import org.springframework.web.filter.OncePerRequestFilter
 
@@ -35,7 +38,16 @@ class SecurityConfig(
     private val authenticationEntryPoint: RestAuthenticationEntryPoint,
     private val accessDeniedHandler: RestAccessDeniedHandler,
     private val jwtDecoder: JwtDecoder,
+    private val rateLimitingFilter: RateLimitingFilter,
 ) {
+    /**
+     * Prevents Servlet container double-registration so [RateLimitingFilter] executes strictly
+     * inside Spring Security's filter chain after Bearer JWT authentication.
+     */
+    @Bean
+    fun rateLimitingFilterRegistration(filter: RateLimitingFilter): FilterRegistrationBean<RateLimitingFilter> =
+        FilterRegistrationBean(filter).apply { isEnabled = false }
+
     @Bean
     fun securityFilterChain(http: HttpSecurity): SecurityFilterChain =
         http
@@ -59,6 +71,7 @@ class SecurityConfig(
                     jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())
                 }
             }.addFilterAfter(MdcUserContextFilter(), BearerTokenAuthenticationFilter::class.java)
+            .addFilterBefore(rateLimitingFilter, AuthorizationFilter::class.java)
             .authorizeHttpRequests(::configureAuthorization)
             .build()
 
@@ -75,6 +88,11 @@ class SecurityConfig(
                 "/swagger-ui/**",
                 "/swagger-ui.html",
             ).permitAll()
+            .requestMatchers(
+                "/actuator/info",
+                "/actuator/metrics",
+                "/actuator/metrics/**",
+            ).hasRole(ROLE_ADMIN)
             .requestMatchers(
                 HttpMethod.POST,
                 "/api/v1/auth/register",

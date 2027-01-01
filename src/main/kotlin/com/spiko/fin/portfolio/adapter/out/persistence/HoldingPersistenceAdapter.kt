@@ -42,6 +42,7 @@ class HoldingPersistenceAdapter(
             id = UuidV7.next(),
             userId = userId.value,
             productId = productId.value,
+            currency = currency,
             updatedAt = now,
         )
         val entity =
@@ -51,7 +52,7 @@ class HoldingPersistenceAdapter(
                 "Portfolio holding row was not found after INSERT ON CONFLICT DO NOTHING " +
                     "for userId='$userId', productId='$productId'."
             }
-        return entity.toDomain(currency)
+        return entity.toDomain()
     }
 
     override fun findByUserIdAndProductIdForUpdate(
@@ -62,11 +63,11 @@ class HoldingPersistenceAdapter(
         PostgresLockTimeout.apply(entityManager)
         return portfolioHoldingJpaRepository
             .findByUserIdAndProductIdForUpdate(userId.value, productId.value)
-            ?.toDomain(currency)
+            ?.toDomain()
     }
 
     override fun save(holding: PortfolioHolding): PortfolioHolding =
         portfolioHoldingJpaRepository
             .save(PortfolioHoldingJpaEntity.fromDomain(holding, isNew = false))
-            .toDomain(holding.currency)
+            .toDomain()
 }

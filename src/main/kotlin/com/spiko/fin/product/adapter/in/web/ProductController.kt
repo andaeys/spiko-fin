@@ -6,6 +6,7 @@ import com.spiko.fin.product.application.port.`in`.ListProductsQuery
 import com.spiko.fin.product.application.port.`in`.ListProductsUseCase
 import com.spiko.fin.product.domain.ProductStatus
 import com.spiko.fin.product.domain.ProductType
+import com.spiko.fin.shared.domain.ForbiddenException
 import com.spiko.fin.shared.domain.ProductId
 import com.spiko.fin.shared.web.ApiErrorResponseWriter
 import com.spiko.fin.shared.web.ApiResponse
@@ -14,6 +15,7 @@ import io.swagger.v3.oas.annotations.Operation
 import io.swagger.v3.oas.annotations.tags.Tag
 import org.springframework.http.ResponseEntity
 import org.springframework.security.access.prepost.PreAuthorize
+import org.springframework.security.core.Authentication
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.RequestMapping
@@ -40,8 +42,13 @@ class ProductController(
         @RequestParam(defaultValue = "ACTIVE") status: ProductStatus = ProductStatus.ACTIVE,
         @RequestParam(defaultValue = "0") page: Int = ListProductsQuery.DEFAULT_PAGE,
         @RequestParam(defaultValue = "20") size: Int = ListProductsQuery.DEFAULT_SIZE,
-    ): ResponseEntity<ApiResponse<PageResponse<ProductResponse>>> =
-        listProductsUseCase
+        authentication: Authentication? = null,
+    ): ResponseEntity<ApiResponse<PageResponse<ProductResponse>>> {
+        val isAdmin = authentication?.authorities?.any { it.authority == ROLE_ADMIN_AUTHORITY } == true
+        if (status != ProductStatus.ACTIVE && !isAdmin) {
+            throw ForbiddenException("Only administrators may filter products by status '$status'.")
+        }
+        return listProductsUseCase
             .listProducts(
                 ListProductsQuery(
                     productType = productType,
@@ -50,6 +57,7 @@ class ProductController(
                     size = size,
                 ),
             ).toPageResponse(responseWriter)
+    }
 
     @GetMapping("/{id}")
     @PreAuthorize("isAuthenticated()")
@@ -79,4 +87,8 @@ class ProductController(
                     size = size,
                 ),
             ).toPageResponse(responseWriter)
+
+    companion object {
+        private const val ROLE_ADMIN_AUTHORITY = "ROLE_ADMIN"
+    }
 }

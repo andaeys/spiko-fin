@@ -29,9 +29,10 @@ interface PortfolioHoldingJpaRepository : JpaRepository<PortfolioHoldingJpaEntit
         value =
             """
             INSERT INTO portfolio_holdings (
-                id, user_id, product_id, units, avg_cost_basis, total_cost_basis, realized_pnl, version, updated_at
+                id, user_id, product_id, currency, units, avg_cost_basis,
+                total_cost_basis, realized_pnl, version, updated_at
             )
-            VALUES (:id, :userId, :productId, 0, 0, 0, 0, 0, :updatedAt)
+            VALUES (:id, :userId, :productId, :currency, 0, 0, 0, 0, 0, :updatedAt)
             ON CONFLICT (user_id, product_id) DO NOTHING
             """,
         nativeQuery = true,
@@ -40,6 +41,7 @@ interface PortfolioHoldingJpaRepository : JpaRepository<PortfolioHoldingJpaEntit
         @Param("id") id: UUID,
         @Param("userId") userId: UUID,
         @Param("productId") productId: UUID,
+        @Param("currency") currency: String,
         @Param("updatedAt") updatedAt: Instant,
     ): Int
 }

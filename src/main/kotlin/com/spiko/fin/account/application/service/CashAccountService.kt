@@ -154,7 +154,7 @@ class CashAccountService(
                 event = spec.operation.auditEvent,
                 outcome = OUTCOME_FAILURE,
                 actorId = spec.userId.toString(),
-                referenceId = spec.idempotencyKey?.take(MAX_KEY_PREVIEW_LENGTH) ?: "missing",
+                referenceId = AuditLogger.sanitizeReferenceId(spec.idempotencyKey),
                 details = mapOf("errorCode" to ex.errorCode.name, "currency" to spec.currency),
             )
             throw ex
@@ -448,7 +448,6 @@ class CashAccountService(
     companion object {
         private const val HTTP_OK = 200
         private const val MAX_DESCRIPTION_LENGTH = 500
-        private const val MAX_KEY_PREVIEW_LENGTH = 64
         private const val AGGREGATE_TYPE_CASH_ACCOUNT = "CASH_ACCOUNT"
         private const val OUTCOME_SUCCESS = "success"
         private const val OUTCOME_FAILURE = "failure"

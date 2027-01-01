@@ -418,11 +418,7 @@ class OrderExecutionService(
                 productType = productTypeProvider(),
                 outcome = OUTCOME_FAILURE,
             )
-            val sanitizedRef =
-                idempotencyKey
-                    ?.replace(CONTROL_CHAR_REGEX, "")
-                    ?.take(MAX_KEY_PREVIEW_LENGTH)
-                    ?: "missing"
+            val sanitizedRef = AuditLogger.sanitizeReferenceId(idempotencyKey)
             auditLogger.logFinancialEvent(
                 event = auditEventName(side),
                 outcome = OUTCOME_FAILURE,
@@ -537,7 +533,5 @@ class OrderExecutionService(
         private const val OUTCOME_SUCCESS = "success"
         private const val OUTCOME_FAILURE = "failure"
         private const val UNKNOWN_PRODUCT_TYPE = "UNKNOWN"
-        private const val MAX_KEY_PREVIEW_LENGTH = 64
-        private val CONTROL_CHAR_REGEX = Regex("[\\r\\n\\t\\p{Cntrl}]")
     }
 }

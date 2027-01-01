@@ -186,6 +186,18 @@ class ProductControllerWebMvcTest {
     }
 
     @Test
+    fun `GET products rejects non-ACTIVE status filter for non-admin callers with 403`() {
+        mockMvc
+            .get("/api/v1/products?status=SUSPENDED") {
+                with(roleJwt(userUuid, "INVESTOR"))
+            }.andExpect {
+                status { isForbidden() }
+                jsonPath("$.success") { value(false) }
+                jsonPath("$.error.code") { value("FORBIDDEN") }
+            }
+    }
+
+    @Test
     fun `GET product detail and price history serialize BigDecimal values as plain strings`() {
         val historySlot = slot<GetPriceHistoryQuery>()
         every { getProductUseCase.getProduct(ProductId(productUuid)) } returns sampleProduct

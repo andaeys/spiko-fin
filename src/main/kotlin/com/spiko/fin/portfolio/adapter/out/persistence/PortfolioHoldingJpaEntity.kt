@@ -17,7 +17,7 @@ import java.time.Instant
 import java.util.UUID
 
 /**
- * JPA entity mapped to the `portfolio_holdings` table (Flyway V5).
+ * JPA entity mapped to the `portfolio_holdings` table (Flyway V5, hardened in V7).
  */
 @Entity
 @Table(name = "portfolio_holdings")
@@ -28,6 +28,8 @@ class PortfolioHoldingJpaEntity(
     val userId: UUID,
     @Column(name = "product_id", nullable = false, updatable = false)
     val productId: UUID,
+    @Column(name = "currency", nullable = false, length = 3, updatable = false)
+    val currency: String = Money.DEFAULT_CURRENCY,
     @Column(name = "units", nullable = false, precision = 19, scale = 8)
     var units: BigDecimal,
     @Column(name = "avg_cost_basis", nullable = false, precision = 19, scale = 8)
@@ -43,15 +45,15 @@ class PortfolioHoldingJpaEntity(
     var updatedAt: Instant,
     isNewRecord: Boolean = true,
 ) : PersistableUuidEntity(id = id, isNewRecord = isNewRecord) {
-    fun toDomain(currency: String = Money.DEFAULT_CURRENCY): PortfolioHolding =
+    fun toDomain(overrideCurrency: String = currency): PortfolioHolding =
         PortfolioHolding(
             id = HoldingId(id),
             userId = UserId(userId),
             productId = ProductId(productId),
             units = Quantity.of(units),
             avgCostBasis = FinancialRounding.roundPrice(avgCostBasis),
-            totalCostBasis = Money.of(totalCostBasis, currency),
-            realizedPnl = Money.of(realizedPnl, currency),
+            totalCostBasis = Money.of(totalCostBasis, overrideCurrency),
+            realizedPnl = Money.of(realizedPnl, overrideCurrency),
             version = version,
             updatedAt = updatedAt,
         )
@@ -65,6 +67,7 @@ class PortfolioHoldingJpaEntity(
                 id = holding.id.value,
                 userId = holding.userId.value,
                 productId = holding.productId.value,
+                currency = holding.currency,
                 units = holding.units.units,
                 avgCostBasis = holding.avgCostBasis,
                 totalCostBasis = holding.totalCostBasis.amount,

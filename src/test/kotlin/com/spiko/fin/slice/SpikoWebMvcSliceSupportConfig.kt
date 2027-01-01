@@ -26,13 +26,19 @@ import org.springframework.security.oauth2.jwt.JwtException
 class MutableStubRateLimiter : RateLimiter {
     var nextDecision: RateLimitDecision =
         RateLimitDecision(allowed = true, limit = 120L, remaining = 119L, retryAfterSeconds = 0L)
+    var lastBucket: String? = null
+    var lastClientKey: String? = null
 
     override fun evaluate(
         bucket: String,
         clientKey: String,
         limit: Long,
         windowSeconds: Long,
-    ): RateLimitDecision = nextDecision.copy(limit = limit)
+    ): RateLimitDecision {
+        lastBucket = bucket
+        lastClientKey = clientKey
+        return nextDecision.copy(limit = limit)
+    }
 }
 
 /**
