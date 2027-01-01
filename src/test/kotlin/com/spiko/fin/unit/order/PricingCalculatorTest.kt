@@ -26,7 +26,7 @@ class PricingCalculatorTest {
         "GOLD,         250.0000, 85.40000000,  30, 2.92740046, 0.7500, 250.7500",
         "MONEY_MARKET, 100.0000, 100.00000000,  0, 1.00000000, 0.0000, 100.0000",
     )
-    fun `calculateBuy computes exact HALF_EVEN fees and DOWN-truncated fractional units across all product types`(
+    fun `calculateBuy computes exact UP-rounded fees and DOWN-truncated fractional units across all product types`(
         productType: ProductType,
         gross: String,
         nav: String,
@@ -51,8 +51,9 @@ class PricingCalculatorTest {
         "4.00000000, 150.00000000, 25, 600.0000, 1.5000, 598.5000",
         "2.50000000, 100.00000000, 10, 250.0000, 0.2500, 249.7500",
         "1.00000000, 85.40000000,   0,  85.4000, 0.0000,  85.4000",
+        "0.00100000, 10.00000000,  25,   0.0100, 0.0001,   0.0099",
     )
-    fun `calculateSell computes gross, HALF_EVEN fee, and net proceeds`(
+    fun `calculateSell computes gross, UP-rounded fee with micro-trade floor, and net proceeds`(
         units: String,
         nav: String,
         feeBps: Int,

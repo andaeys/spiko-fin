@@ -143,6 +143,19 @@ class ProductServiceTest {
     }
 
     @Test
+    fun `getAuthoritativeProductForShare delegates to FOR SHARE lookup and throws 404 when missing`() {
+        val product = sampleProduct()
+        val missingId = ProductId.generate()
+
+        every { productRepositoryPort.findByIdForShare(product.id) } returns product
+        every { productRepositoryPort.findByIdForShare(missingId) } returns null
+
+        assertThat(service.getAuthoritativeProductForShare(product.id)).isEqualTo(product)
+        assertThatThrownBy { service.getAuthoritativeProductForShare(missingId) }
+            .isInstanceOf(ResourceNotFoundException::class.java)
+    }
+
+    @Test
     fun `getProductsByIds returns empty map for empty input and deduplicates ids for batch query`() {
         assertThat(service.getProductsByIds(emptyList())).isEmpty()
         verify(exactly = 0) { productRepositoryPort.findAllByIds(any()) }

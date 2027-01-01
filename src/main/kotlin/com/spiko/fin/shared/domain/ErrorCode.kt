@@ -114,6 +114,11 @@ enum class ErrorCode(
         defaultMessage = "Too many requests. Please wait before retrying.",
         retryable = true,
     ),
+    PAYLOAD_TOO_LARGE(
+        httpStatus = 413,
+        defaultMessage = "Request payload exceeds the maximum allowed size.",
+        retryable = false,
+    ),
     LEDGER_IMBALANCE(
         httpStatus = 500,
         defaultMessage = "Accounting invariant violation detected.",
@@ -122,6 +127,11 @@ enum class ErrorCode(
     INTERNAL_SERVER_ERROR(
         httpStatus = 500,
         defaultMessage = "An unexpected internal error occurred. Please retry later.",
+        retryable = true,
+    ),
+    SERVICE_UNAVAILABLE(
+        httpStatus = 503,
+        defaultMessage = "Service is temporarily unavailable. Please retry shortly.",
         retryable = true,
     ),
 }

@@ -3,6 +3,7 @@ package com.spiko.fin.account.adapter.`in`.web
 import com.spiko.fin.account.application.port.`in`.CashTransactionResult
 import com.spiko.fin.account.domain.CashAccount
 import com.spiko.fin.shared.domain.Money
+import jakarta.validation.constraints.DecimalMax
 import jakarta.validation.constraints.DecimalMin
 import jakarta.validation.constraints.Digits
 import jakarta.validation.constraints.NotNull
@@ -15,6 +16,11 @@ import java.util.UUID
 data class CashMutationRequest(
     @field:NotNull(message = "Amount is required")
     @field:DecimalMin(value = "0.0001", inclusive = true, message = "Amount must be at least 0.0001")
+    @field:DecimalMax(
+        value = MAX_SINGLE_MUTATION_AMOUNT,
+        inclusive = true,
+        message = "Amount must not exceed 10000000.0000",
+    )
     @field:Digits(
         integer = MAX_AMOUNT_INTEGER_DIGITS,
         fraction = MAX_AMOUNT_FRACTION_DIGITS,
@@ -27,6 +33,7 @@ data class CashMutationRequest(
     val description: String? = null,
 ) {
     companion object {
+        private const val MAX_SINGLE_MUTATION_AMOUNT = "10000000.0000"
         private const val MAX_AMOUNT_INTEGER_DIGITS = 15
         private const val MAX_AMOUNT_FRACTION_DIGITS = 4
         private const val MAX_DESCRIPTION_LENGTH = 500

@@ -9,6 +9,7 @@ import com.spiko.fin.shared.domain.InvalidAmountException
 import com.spiko.fin.shared.domain.Money
 import com.spiko.fin.shared.domain.UserId
 import com.spiko.fin.shared.domain.ValidationException
+import java.math.BigDecimal
 import java.time.Instant
 
 /**
@@ -54,7 +55,20 @@ data class CashAccount(
         now: Instant,
     ): CashAccount {
         requireActiveForMutation(amount)
-        return copy(balance = balance + amount, updatedAt = now)
+        val nextBalance = balance + amount
+        if (accountType == LedgerAccountType.USER_CASH && nextBalance.amount > MAX_USER_CASH_BALANCE) {
+            throw InvalidAmountException(
+                message = "User cash account balance cannot exceed ${MAX_USER_CASH_BALANCE.toPlainString()} $currency.",
+                details =
+                    listOf(
+                        ErrorDetail(
+                            field = "amount",
+                            reason = "Resulting balance exceeds maximum allowed balance",
+                        ),
+                    ),
+            )
+        }
+        return copy(balance = nextBalance, updatedAt = now)
     }
 
     fun debit(
@@ -87,6 +101,8 @@ data class CashAccount(
     }
 
     companion object {
+        val MAX_USER_CASH_BALANCE: BigDecimal = BigDecimal("100000000.0000")
+
         fun openUserCash(
             userId: UserId,
             currency: String = Money.DEFAULT_CURRENCY,

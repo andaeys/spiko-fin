@@ -269,6 +269,17 @@ class CashAccountControllerWebMvcTest {
                 status { isBadRequest() }
                 jsonPath("$.error.code") { value("VALIDATION_FAILED") }
             }
+
+        mockMvc
+            .post("/api/v1/accounts/deposit") {
+                with(roleJwt(investorUuid, "INVESTOR"))
+                header(IdempotencyService.HEADER_IDEMPOTENCY_KEY, "valid-key-cap")
+                contentType = MediaType.APPLICATION_JSON
+                content = """{"amount":10000000.0001}"""
+            }.andExpect {
+                status { isBadRequest() }
+                jsonPath("$.error.code") { value("VALIDATION_FAILED") }
+            }
     }
 
     @Test

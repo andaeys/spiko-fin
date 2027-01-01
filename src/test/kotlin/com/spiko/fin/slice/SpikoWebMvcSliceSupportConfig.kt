@@ -13,6 +13,7 @@ import com.spiko.fin.shared.web.GlobalExceptionHandler
 import com.spiko.fin.shared.web.RateLimitDecision
 import com.spiko.fin.shared.web.RateLimiter
 import com.spiko.fin.shared.web.RateLimitingFilter
+import com.spiko.fin.shared.web.RequestBodySizeLimitFilter
 import com.spiko.fin.shared.web.RestAccessDeniedHandler
 import com.spiko.fin.shared.web.RestAuthenticationEntryPoint
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
@@ -56,6 +57,7 @@ class MutableStubRateLimiter : RateLimiter {
     RestAuthenticationEntryPoint::class,
     RestAccessDeniedHandler::class,
     CorrelationIdFilter::class,
+    RequestBodySizeLimitFilter::class,
     RateLimitingFilter::class,
     AuditLogger::class,
 )

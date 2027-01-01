@@ -54,4 +54,13 @@ class SensitiveDataMaskerTest {
         assertThat(nested["apiKey"]).isEqualTo(SensitiveDataMasker.REDACTED)
         assertThat(nested["status"]).isEqualTo("ACTIVE")
     }
+
+    @Test
+    fun `sanitizeForLog strips ANSI escapes, CRLF, control chars, truncates, and handles null`() {
+        val raw = "\u001B[31mERROR\u001B[0m /api/v1/x\r\nINFO forged=true\t\u0000!"
+        assertThat(SensitiveDataMasker.sanitizeForLog(raw)).isEqualTo("ERROR /api/v1/xINFO forged=true!")
+        assertThat(SensitiveDataMasker.sanitizeForLog("a".repeat(200))).hasSize(128)
+        assertThat(SensitiveDataMasker.sanitizeForLog("a".repeat(200), maxLength = 32)).hasSize(32)
+        assertThat(SensitiveDataMasker.sanitizeForLog(null)).isEqualTo("missing")
+    }
 }

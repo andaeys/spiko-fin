@@ -15,10 +15,12 @@ import com.spiko.fin.shared.domain.InvalidAmountException
 import com.spiko.fin.shared.domain.LedgerImbalanceException
 import com.spiko.fin.shared.domain.LockContentionException
 import com.spiko.fin.shared.domain.MissingHeaderException
+import com.spiko.fin.shared.domain.PayloadTooLargeException
 import com.spiko.fin.shared.domain.ProductNotTradableException
 import com.spiko.fin.shared.domain.RateLimitExceededException
 import com.spiko.fin.shared.domain.ResourceAlreadyExistsException
 import com.spiko.fin.shared.domain.ResourceNotFoundException
+import com.spiko.fin.shared.domain.ServiceUnavailableException
 import com.spiko.fin.shared.domain.TokenReuseDetectedException
 import com.spiko.fin.shared.domain.UnauthorizedException
 import com.spiko.fin.shared.domain.ValidationException
@@ -50,7 +52,9 @@ class DomainExceptionTest {
                 CurrencyMismatchException("USD", "EUR") to Triple(ErrorCode.CURRENCY_MISMATCH, 422, false),
                 InvalidAmountException() to Triple(ErrorCode.INVALID_AMOUNT, 422, false),
                 RateLimitExceededException(30L) to Triple(ErrorCode.RATE_LIMIT_EXCEEDED, 429, true),
+                PayloadTooLargeException() to Triple(ErrorCode.PAYLOAD_TOO_LARGE, 413, false),
                 LedgerImbalanceException() to Triple(ErrorCode.LEDGER_IMBALANCE, 500, false),
+                ServiceUnavailableException() to Triple(ErrorCode.SERVICE_UNAVAILABLE, 503, true),
             )
 
         cases.forEach { (ex, expected) ->

@@ -16,6 +16,12 @@ import org.springframework.security.authentication.AnonymousAuthenticationToken
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.stereotype.Component
 import org.springframework.web.filter.OncePerRequestFilter
+import org.springframework.web.util.ServletRequestPathUtils
+import org.springframework.web.util.UriUtils
+import java.nio.charset.StandardCharsets
+import java.util.ArrayDeque
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 data class RateLimitDecision(
     val allowed: Boolean,
@@ -31,11 +37,87 @@ interface RateLimiter {
         limit: Long,
         windowSeconds: Long,
     ): RateLimitDecision
+
+    /**
+     * Evaluates a request strictly against a process-local bounded limiter without writing to Redis.
+     * Defaults to [evaluate] for backward compatibility with existing stubs/fakes.
+     */
+    fun evaluateLocal(
+        bucket: String,
+        clientKey: String,
+        limit: Long,
+        windowSeconds: Long,
+    ): RateLimitDecision = evaluate(bucket, clientKey, limit, windowSeconds)
+}
+
+/**
+ * Virtual-thread-safe bounded in-memory sliding-window rate limiter backed by a [ReentrantLock]
+ * and an access-ordered LRU [LinkedHashMap] capped at [maxKeys] keys.
+ */
+class BoundedInMemoryRateLimiter(
+    private val clockProvider: ClockProvider,
+    private val maxKeys: Int = DEFAULT_MAX_KEYS,
+) : RateLimiter {
+    private val lock = ReentrantLock()
+    private val entries =
+        object : LinkedHashMap<String, ArrayDeque<Long>>(INITIAL_CAPACITY, LOAD_FACTOR, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ArrayDeque<Long>>?): Boolean =
+                size > maxKeys
+        }
+
+    init {
+        require(maxKeys > 0) { "maxKeys must be strictly positive." }
+    }
+
+    override fun evaluate(
+        bucket: String,
+        clientKey: String,
+        limit: Long,
+        windowSeconds: Long,
+    ): RateLimitDecision =
+        lock.withLock {
+            val nowMillis = clockProvider.now().toEpochMilli()
+            val windowMillis = windowSeconds.coerceAtLeast(1L) * MILLIS_PER_SECOND
+            val cutoff = nowMillis - windowMillis
+            val key = "$bucket:$clientKey"
+            val timestamps = entries.getOrPut(key) { ArrayDeque() }
+            while (timestamps.isNotEmpty() && timestamps.peekFirst() <= cutoff) {
+                timestamps.removeFirst()
+            }
+            if (limit > 0L && timestamps.size < limit) {
+                timestamps.addLast(nowMillis)
+                RateLimitDecision(
+                    allowed = true,
+                    limit = limit,
+                    remaining = (limit - timestamps.size).coerceAtLeast(0L),
+                    retryAfterSeconds = 0L,
+                )
+            } else {
+                val oldest = timestamps.peekFirst() ?: nowMillis
+                val retryMillis = (oldest + windowMillis - nowMillis).coerceAtLeast(1L)
+                val retrySeconds = ((retryMillis + MILLIS_PER_SECOND - 1L) / MILLIS_PER_SECOND).coerceAtLeast(1L)
+                RateLimitDecision(
+                    allowed = false,
+                    limit = limit.coerceAtLeast(0L),
+                    remaining = 0L,
+                    retryAfterSeconds = retrySeconds,
+                )
+            }
+        }
+
+    companion object {
+        const val DEFAULT_MAX_KEYS = 10_000
+        private const val INITIAL_CAPACITY = 128
+        private const val LOAD_FACTOR = 0.75f
+        private const val MILLIS_PER_SECOND = 1000L
+    }
 }
 
 /**
  * Atomic Redis Lua sliding-window rate limiter.
  * Uses a single server-side Lua script so ZREMRANGEBYSCORE + ZCARD + ZADD + PEXPIRE execute atomically.
+ * Falls back to a bounded in-memory sliding-window limiter for the `auth` bucket when Redis is
+ * unavailable or returns malformed output; non-auth buckets retain fail-open semantics.
  */
 @Component
 class RedisSlidingWindowRateLimiter(
@@ -44,6 +126,7 @@ class RedisSlidingWindowRateLimiter(
     private val clockProvider: ClockProvider,
 ) : RateLimiter {
     private val log = KotlinLogging.logger {}
+    private val localFallback = BoundedInMemoryRateLimiter(clockProvider = clockProvider)
 
     override fun evaluate(
         bucket: String,
@@ -66,19 +149,28 @@ class RedisSlidingWindowRateLimiter(
                     limit.toString(),
                     member,
                 )
-            parseDecision(result, limit)
+            parseDecision(bucket, clientKey, result, limit, windowSeconds)
         } catch (ex: DataAccessException) {
-            log.warn(ex) { "Rate limiter Redis unavailable for bucket=$bucket; failing open." }
-            RateLimitDecision(allowed = true, limit = limit, remaining = limit, retryAfterSeconds = 0)
+            handleFallback(bucket, clientKey, limit, windowSeconds, ex)
         }
     }
 
+    override fun evaluateLocal(
+        bucket: String,
+        clientKey: String,
+        limit: Long,
+        windowSeconds: Long,
+    ): RateLimitDecision = localFallback.evaluate(bucket, clientKey, limit, windowSeconds)
+
     private fun parseDecision(
+        bucket: String,
+        clientKey: String,
         result: List<*>?,
         limit: Long,
+        windowSeconds: Long,
     ): RateLimitDecision {
         if (result == null || result.size < EXPECTED_RESULT_SIZE) {
-            return RateLimitDecision(allowed = true, limit = limit, remaining = limit, retryAfterSeconds = 0)
+            return handleFallback(bucket, clientKey, limit, windowSeconds, cause = null)
         }
         val allowed = (result[INDEX_ALLOWED] as? Number)?.toLong() == 1L
         val remaining = (result[INDEX_REMAINING] as? Number)?.toLong() ?: 0L
@@ -90,6 +182,23 @@ class RedisSlidingWindowRateLimiter(
             retryAfterSeconds = retryAfter.coerceAtLeast(0L),
         )
     }
+
+    private fun handleFallback(
+        bucket: String,
+        clientKey: String,
+        limit: Long,
+        windowSeconds: Long,
+        cause: Throwable?,
+    ): RateLimitDecision =
+        if (bucket == RateLimitingFilter.BUCKET_AUTH) {
+            log.warn(cause) {
+                "Rate limiter Redis unavailable or malformed for bucket=$bucket; using bounded local fallback."
+            }
+            localFallback.evaluate(bucket, clientKey, limit, windowSeconds)
+        } else {
+            log.warn(cause) { "Rate limiter Redis unavailable or malformed for bucket=$bucket; failing open." }
+            RateLimitDecision(allowed = true, limit = limit, remaining = limit, retryAfterSeconds = 0)
+        }
 
     companion object {
         private const val MILLIS_PER_SECOND = 1000L
@@ -103,7 +212,8 @@ class RedisSlidingWindowRateLimiter(
 /**
  * HTTP rate limiting filter emitting X-RateLimit-* headers and unified 429 ApiResponse + Retry-After.
  * Registered inside [com.spiko.fin.shared.config.SecurityConfig] after Bearer JWT authentication so
- * authenticated requests are keyed by verified principal UUID rather than source IP.
+ * authenticated non-public requests are keyed by verified principal UUID, public auth routes are
+ * always keyed by source IP, and unauthenticated non-auth probes are isolated to local memory.
  */
 @Component
 class RateLimitingFilter(
@@ -112,6 +222,8 @@ class RateLimitingFilter(
     private val errorResponseWriter: ApiErrorResponseWriter,
     private val fintechMetrics: FintechMetrics,
 ) : OncePerRequestFilter() {
+    private val log = KotlinLogging.logger {}
+
     override fun shouldNotFilter(request: HttpServletRequest): Boolean {
         if (!properties.enabled) {
             return true
@@ -125,9 +237,15 @@ class RateLimitingFilter(
         response: HttpServletResponse,
         filterChain: FilterChain,
     ) {
-        val (bucket, limit) = resolveBucketAndLimit(normalizePath(request))
-        val clientKey = resolveClientKey(request)
-        val decision = rateLimiter.evaluate(bucket, clientKey, limit, properties.windowSeconds)
+        val normalizedPath = normalizePath(request)
+        val (bucket, limit) = resolveBucketAndLimit(normalizedPath)
+        val clientKey = resolveClientKey(request, normalizedPath)
+        val decision =
+            if (clientKey.startsWith(IP_KEY_PREFIX) && bucket != BUCKET_AUTH) {
+                rateLimiter.evaluateLocal(bucket, clientKey, limit, properties.windowSeconds)
+            } else {
+                rateLimiter.evaluate(bucket, clientKey, limit, properties.windowSeconds)
+            }
 
         response.setHeader(HEADER_LIMIT, decision.limit.toString())
         response.setHeader(HEADER_REMAINING, decision.remaining.toString())
@@ -147,22 +265,45 @@ class RateLimitingFilter(
     }
 
     private fun normalizePath(request: HttpServletRequest): String {
-        val rawUri = request.requestURI.orEmpty()
-        val contextPath = request.contextPath.orEmpty()
-        val withoutContext =
-            if (contextPath.isNotEmpty() && rawUri.startsWith(contextPath)) {
-                rawUri.removePrefix(contextPath)
-            } else {
-                rawUri
-            }
-        val pathOnly = withoutContext.substringBefore('?').substringBefore('#')
+        val rawPath = extractRawApplicationPath(request)
+        val pathOnly = rawPath.substringBefore('?').substringBefore('#')
         val segments =
             pathOnly
                 .split('/')
                 .map { it.substringBefore(';') }
+                .flatMap { segment -> decodeSegment(segment).split('/') }
+                .map { it.substringBefore(';') }
                 .filter { it.isNotEmpty() }
         return if (segments.isEmpty()) "/" else "/${segments.joinToString("/")}"
     }
+
+    private fun extractRawApplicationPath(request: HttpServletRequest): String {
+        val parsed =
+            try {
+                ServletRequestPathUtils.parseAndCache(request).pathWithinApplication().value()
+            } catch (ex: IllegalArgumentException) {
+                log.debug(ex) { "Failed to parse request path with ServletRequestPathUtils; using raw URI fallback." }
+                null
+            }
+        if (!parsed.isNullOrBlank()) {
+            return parsed
+        }
+        val rawUri = request.requestURI.orEmpty()
+        val contextPath = request.contextPath.orEmpty()
+        return if (contextPath.isNotEmpty() && rawUri.startsWith(contextPath)) {
+            rawUri.removePrefix(contextPath)
+        } else {
+            rawUri
+        }
+    }
+
+    private fun decodeSegment(segment: String): String =
+        try {
+            UriUtils.decode(segment, StandardCharsets.UTF_8)
+        } catch (ex: IllegalArgumentException) {
+            log.debug(ex) { "Invalid percent-encoding in request path segment; keeping raw segment." }
+            segment
+        }
 
     private fun resolveBucketAndLimit(path: String): Pair<String, Long> =
         when {
@@ -171,7 +312,15 @@ class RateLimitingFilter(
             else -> BUCKET_DEFAULT to properties.defaultMaxRequests
         }
 
-    private fun resolveClientKey(request: HttpServletRequest): String {
+    private fun resolveClientKey(
+        request: HttpServletRequest,
+        normalizedPath: String,
+    ): String {
+        val remoteIp = request.remoteAddr?.takeIf { it.isNotBlank() } ?: "unknown"
+        if (request.method.equals(METHOD_POST, ignoreCase = true) && normalizedPath in PUBLIC_AUTH_POST_PATHS) {
+            return "$IP_KEY_PREFIX$remoteIp"
+        }
+
         val securityPrincipal =
             SecurityContextHolder
                 .getContext()
@@ -185,19 +334,27 @@ class RateLimitingFilter(
                 ?.name
                 ?.takeIf { it.isNotBlank() }
         val principal = securityPrincipal ?: requestPrincipal
-        val remoteIp = request.remoteAddr?.takeIf { it.isNotBlank() } ?: "unknown"
-        return if (principal != null) "user:$principal" else "ip:$remoteIp"
+        return if (principal != null) "user:$principal" else "$IP_KEY_PREFIX$remoteIp"
     }
 
     companion object {
         const val HEADER_LIMIT = "X-RateLimit-Limit"
         const val HEADER_REMAINING = "X-RateLimit-Remaining"
         const val HEADER_RETRY_AFTER = "Retry-After"
-        private const val BUCKET_AUTH = "auth"
+        const val BUCKET_AUTH = "auth"
         private const val BUCKET_ORDERS = "orders"
         private const val BUCKET_DEFAULT = "default"
         private const val PREFIX_AUTH = "/api/v1/auth"
         private const val PREFIX_ORDERS = "/api/v1/orders"
+        private const val IP_KEY_PREFIX = "ip:"
+        private const val METHOD_POST = "POST"
+
+        private val PUBLIC_AUTH_POST_PATHS =
+            setOf(
+                "/api/v1/auth/register",
+                "/api/v1/auth/login",
+                "/api/v1/auth/refresh",
+            )
 
         private val EXEMPT_PREFIXES =
             listOf(

@@ -5,6 +5,7 @@ import com.spiko.fin.shared.domain.ClockProvider
 import com.spiko.fin.shared.observability.AuditLogger
 import com.spiko.fin.shared.observability.FintechMetrics
 import com.spiko.fin.shared.web.ApiErrorResponseWriter
+import com.spiko.fin.shared.web.BoundedInMemoryRateLimiter
 import com.spiko.fin.shared.web.RateLimitDecision
 import com.spiko.fin.shared.web.RateLimiter
 import com.spiko.fin.shared.web.RateLimitingFilter
@@ -153,6 +154,128 @@ class RateLimiterAndObservabilityTest {
     }
 
     @Test
+    fun `RedisSlidingWindowRateLimiter falls back locally for auth when Redis fails or is malformed`() {
+        val redisTemplate = mockk<StringRedisTemplate>()
+        val script = mockk<DefaultRedisScript<List<*>>>()
+        val rateLimiter = RedisSlidingWindowRateLimiter(redisTemplate, script, fixedClockProvider)
+
+        every {
+            redisTemplate.execute(script, any<List<String>>(), any(), any(), any(), any())
+        } throws QueryTimeoutException("Redis down")
+
+        val first = rateLimiter.evaluate("auth", "ip:10.0.0.2", 2L, 60L)
+        val second = rateLimiter.evaluate("auth", "ip:10.0.0.2", 2L, 60L)
+        val third = rateLimiter.evaluate("auth", "ip:10.0.0.2", 2L, 60L)
+        assertThat(first.allowed).isTrue()
+        assertThat(first.remaining).isEqualTo(1L)
+        assertThat(second.allowed).isTrue()
+        assertThat(second.remaining).isEqualTo(0L)
+        assertThat(third.allowed).isFalse()
+        assertThat(third.retryAfterSeconds).isGreaterThanOrEqualTo(1L)
+
+        every {
+            redisTemplate.execute(script, any<List<String>>(), any(), any(), any(), any())
+        } returns listOf("bad")
+
+        val malformed1 = rateLimiter.evaluate("auth", "ip:10.0.0.3", 1L, 60L)
+        val malformed2 = rateLimiter.evaluate("auth", "ip:10.0.0.3", 1L, 60L)
+        assertThat(malformed1.allowed).isTrue()
+        assertThat(malformed2.allowed).isFalse()
+    }
+
+    @Test
+    fun `BoundedInMemoryRateLimiter enforces LRU key cap without unbounded growth`() {
+        val limiter = BoundedInMemoryRateLimiter(clockProvider = fixedClockProvider, maxKeys = 2)
+
+        assertThat(limiter.evaluate("auth", "ip:1", 1L, 60L).allowed).isTrue()
+        assertThat(limiter.evaluate("auth", "ip:2", 1L, 60L).allowed).isTrue()
+        assertThat(limiter.evaluate("auth", "ip:1", 1L, 60L).allowed).isFalse()
+
+        // Touching ip:1 keeps it hot, so inserting ip:3 evicts ip:2
+        assertThat(limiter.evaluate("auth", "ip:3", 1L, 60L).allowed).isTrue()
+        assertThat(limiter.evaluate("auth", "ip:1", 1L, 60L).allowed).isFalse()
+        assertThat(limiter.evaluate("auth", "ip:2", 1L, 60L).allowed).isTrue()
+    }
+
+    @Test
+    fun `RateLimitingFilter forces ip key on public auth POST routes even with Bearer JWT`() {
+        val rateLimiter = mockk<RateLimiter>()
+        val filter = createRateLimitingFilter(rateLimiter)
+        val userId = "019a7c2b-8f1a-7c00-9b44-1f2e3a4b5c6d"
+        val filterChain = mockk<FilterChain>(relaxed = true)
+
+        every { rateLimiter.evaluate(any(), any(), any(), 60L) } answers {
+            RateLimitDecision(allowed = true, limit = thirdArg(), remaining = thirdArg<Long>() - 1L, 0L)
+        }
+
+        try {
+            SecurityContextHolder.getContext().authentication =
+                UsernamePasswordAuthenticationToken(userId, "n/a", listOf(SimpleGrantedAuthority("ROLE_INVESTOR")))
+
+            listOf("/api/v1/auth/register", "/api/v1/auth/login", "/api/v1/auth/refresh").forEach { path ->
+                filter.doFilter(
+                    MockHttpServletRequest("POST", path).apply {
+                        remoteAddr = "203.0.113.55"
+                        addHeader("Authorization", "Bearer valid.jwt.token")
+                    },
+                    MockHttpServletResponse(),
+                    filterChain,
+                )
+            }
+            filter.doFilter(
+                MockHttpServletRequest("POST", "/api/v1/auth/logout").apply { remoteAddr = "203.0.113.55" },
+                MockHttpServletResponse(),
+                filterChain,
+            )
+            filter.doFilter(
+                MockHttpServletRequest("GET", "/api/v1/auth/me").apply { remoteAddr = "203.0.113.55" },
+                MockHttpServletResponse(),
+                filterChain,
+            )
+        } finally {
+            SecurityContextHolder.clearContext()
+        }
+
+        verify(exactly = 3) { rateLimiter.evaluate("auth", "ip:203.0.113.55", 20L, 60L) }
+        verify(exactly = 2) { rateLimiter.evaluate("auth", "user:$userId", 20L, 60L) }
+    }
+
+    @Test
+    fun `RateLimitingFilter decodes percent-encoded paths and isolates unauthenticated non-auth routes from Redis`() {
+        val rateLimiter = mockk<RateLimiter>()
+        val filter = createRateLimitingFilter(rateLimiter)
+        val filterChain = mockk<FilterChain>(relaxed = true)
+
+        every { rateLimiter.evaluate(any(), any(), any(), 60L) } answers {
+            RateLimitDecision(allowed = true, limit = thirdArg(), remaining = thirdArg<Long>() - 1L, 0L)
+        }
+        every { rateLimiter.evaluateLocal(any(), any(), any(), 60L) } answers {
+            RateLimitDecision(allowed = true, limit = thirdArg(), remaining = thirdArg<Long>() - 1L, 0L)
+        }
+
+        filter.doFilter(
+            MockHttpServletRequest("POST", "/api/v1/%61uth/login").apply { remoteAddr = "198.51.100.12" },
+            MockHttpServletResponse(),
+            filterChain,
+        )
+        filter.doFilter(
+            MockHttpServletRequest("GET", "/api/v1/%6frders/buy").apply { remoteAddr = "198.51.100.12" },
+            MockHttpServletResponse(),
+            filterChain,
+        )
+        filter.doFilter(
+            MockHttpServletRequest("GET", "/api/v1/orders").apply { remoteAddr = "198.51.100.13" },
+            MockHttpServletResponse(),
+            filterChain,
+        )
+
+        verify(exactly = 1) { rateLimiter.evaluate("auth", "ip:198.51.100.12", 20L, 60L) }
+        verify(exactly = 1) { rateLimiter.evaluateLocal("orders", "ip:198.51.100.12", 60L, 60L) }
+        verify(exactly = 1) { rateLimiter.evaluateLocal("orders", "ip:198.51.100.13", 60L, 60L) }
+        verify(exactly = 0) { rateLimiter.evaluate("orders", any(), any(), any()) }
+    }
+
+    @Test
     fun `RateLimitingFilter keys authenticated principal by user UUID and normalizes bucket paths`() {
         val rateLimiter = mockk<RateLimiter>()
         val filter = createRateLimitingFilter(rateLimiter)
@@ -193,7 +316,7 @@ class RateLimiterAndObservabilityTest {
         }
 
         verify(exactly = 1) { rateLimiter.evaluate("orders", "user:$userId", 60L, 60L) }
-        verify(exactly = 1) { rateLimiter.evaluate("auth", "user:$userId", 20L, 60L) }
+        verify(exactly = 1) { rateLimiter.evaluate("auth", "ip:10.0.0.1", 20L, 60L) }
         verify(exactly = 1) { rateLimiter.evaluate("auth", "ip:198.51.100.7", 20L, 60L) }
         assertThat(AuditLogger.sanitizeReferenceId("idem\r\n\t\u0000-key-123")).isEqualTo("idem-key-123")
         assertThat(AuditLogger.sanitizeReferenceId(null)).isEqualTo("missing")

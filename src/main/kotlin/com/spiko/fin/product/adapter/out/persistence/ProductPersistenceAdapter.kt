@@ -9,6 +9,10 @@ import com.spiko.fin.product.domain.ProductStatus
 import com.spiko.fin.product.domain.ProductType
 import com.spiko.fin.shared.domain.ProductId
 import com.spiko.fin.shared.domain.ResourceAlreadyExistsException
+import com.spiko.fin.shared.persistence.PostgresLockTimeout
+import com.spiko.fin.shared.persistence.SqlStateExtractor
+import jakarta.persistence.EntityManager
+import jakarta.persistence.PersistenceContext
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.data.domain.PageRequest
 import org.springframework.stereotype.Component
@@ -21,6 +25,9 @@ class ProductPersistenceAdapter(
     private val investmentProductJpaRepository: InvestmentProductJpaRepository,
     private val productPriceHistoryJpaRepository: ProductPriceHistoryJpaRepository,
 ) : ProductRepositoryPort {
+    @PersistenceContext
+    private lateinit var entityManager: EntityManager
+
     override fun findAll(
         productType: ProductType?,
         status: ProductStatus?,
@@ -47,6 +54,14 @@ class ProductPersistenceAdapter(
     override fun findById(productId: ProductId): InvestmentProduct? =
         investmentProductJpaRepository.findById(productId.value).orElse(null)?.toDomain()
 
+    override fun findByIdForShare(productId: ProductId): InvestmentProduct? {
+        PostgresLockTimeout.apply(entityManager)
+        // Evict any unlocked L1-cached instance first so Hibernate's versioned PESSIMISTIC_READ check
+        // neither returns stale fields nor throws StaleObjectStateException after a concurrent update commits.
+        entityManager.find(InvestmentProductJpaEntity::class.java, productId.value)?.let(entityManager::detach)
+        return investmentProductJpaRepository.findByIdForShare(productId.value)?.toDomain()
+    }
+
     override fun findAllByIds(productIds: Collection<ProductId>): Map<ProductId, InvestmentProduct> {
         if (productIds.isEmpty()) {
             return emptyMap()
@@ -71,10 +86,13 @@ class ProductPersistenceAdapter(
                     InvestmentProductJpaEntity.fromDomain(product, isNew = true),
                 )
             } catch (ex: DataIntegrityViolationException) {
-                throw ResourceAlreadyExistsException(
-                    message = "Product with code '${product.code}' already exists.",
-                    cause = ex,
-                )
+                if (SqlStateExtractor.findSqlState(ex) == SqlStateExtractor.SQLSTATE_UNIQUE_VIOLATION) {
+                    throw ResourceAlreadyExistsException(
+                        message = "Product with code '${product.code}' already exists.",
+                        cause = ex,
+                    )
+                }
+                throw ex
             }
         productPriceHistoryJpaRepository.save(ProductPriceHistoryJpaEntity.fromDomain(initialPricePoint))
         return saved.toDomain()

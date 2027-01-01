@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.Lock
 import org.springframework.data.jpa.repository.Modifying
 import org.springframework.data.jpa.repository.Query
 import org.springframework.data.repository.query.Param
+import java.math.BigDecimal
 import java.time.Instant
 import java.util.UUID
 
@@ -16,6 +17,13 @@ interface PortfolioHoldingJpaRepository : JpaRepository<PortfolioHoldingJpaEntit
         userId: UUID,
         productId: UUID,
     ): PortfolioHoldingJpaEntity?
+
+    // Scalar projection avoids loading an unlocked entity into Hibernate's L1 cache before FOR UPDATE locking.
+    @Query("SELECT h.units FROM PortfolioHoldingJpaEntity h WHERE h.userId = :userId AND h.productId = :productId")
+    fun findUnitsByUserIdAndProductId(
+        @Param("userId") userId: UUID,
+        @Param("productId") productId: UUID,
+    ): BigDecimal?
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT h FROM PortfolioHoldingJpaEntity h WHERE h.userId = :userId AND h.productId = :productId")

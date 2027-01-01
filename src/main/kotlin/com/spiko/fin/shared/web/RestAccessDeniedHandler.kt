@@ -2,6 +2,7 @@ package com.spiko.fin.shared.web
 
 import com.spiko.fin.shared.domain.ErrorCode
 import com.spiko.fin.shared.observability.AuditLogger
+import com.spiko.fin.shared.observability.SensitiveDataMasker
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.springframework.security.access.AccessDeniedException
@@ -24,11 +25,11 @@ class RestAccessDeniedHandler(
         auditLogger.logSecurityEvent(
             event = "AUTHORIZATION_REJECTED",
             outcome = "FORBIDDEN",
-            actorId = request.userPrincipal?.name,
+            actorId = request.userPrincipal?.name?.let { SensitiveDataMasker.sanitizeForLog(it) },
             details =
                 mapOf(
-                    "method" to request.method,
-                    "path" to request.requestURI,
+                    "method" to SensitiveDataMasker.sanitizeForLog(request.method),
+                    "path" to SensitiveDataMasker.sanitizeForLog(request.requestURI),
                 ),
         )
         errorResponseWriter.writeError(

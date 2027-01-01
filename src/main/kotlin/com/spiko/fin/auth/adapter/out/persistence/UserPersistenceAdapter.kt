@@ -4,6 +4,7 @@ import com.spiko.fin.auth.application.port.out.UserRepositoryPort
 import com.spiko.fin.auth.domain.User
 import com.spiko.fin.shared.domain.ResourceAlreadyExistsException
 import com.spiko.fin.shared.domain.UserId
+import com.spiko.fin.shared.persistence.SqlStateExtractor
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.stereotype.Component
 
@@ -25,9 +26,12 @@ class UserPersistenceAdapter(
         try {
             userJpaRepository.saveAndFlush(UserJpaEntity.fromDomain(user)).toDomain()
         } catch (ex: DataIntegrityViolationException) {
-            throw ResourceAlreadyExistsException(
-                message = "An account with this email already exists.",
-                cause = ex,
-            )
+            if (SqlStateExtractor.findSqlState(ex) == SqlStateExtractor.SQLSTATE_UNIQUE_VIOLATION) {
+                throw ResourceAlreadyExistsException(
+                    message = "An account with this email already exists.",
+                    cause = ex,
+                )
+            }
+            throw ex
         }
 }

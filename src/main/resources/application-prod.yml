@@ -1,3 +1,13 @@
+spring:
+  datasource:
+    hikari:
+      data-source-properties:
+        sslmode: ${SPIKO_DB_SSLMODE:verify-full}
+  data:
+    redis:
+      ssl:
+        enabled: ${SPRING_DATA_REDIS_SSL_ENABLED:true}
+
 management:
   endpoint:
     health:

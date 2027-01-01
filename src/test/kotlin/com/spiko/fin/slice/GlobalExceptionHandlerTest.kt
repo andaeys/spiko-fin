@@ -2,6 +2,7 @@ package com.spiko.fin.slice
 
 import com.spiko.fin.shared.domain.InsufficientFundsException
 import com.spiko.fin.shared.domain.LockContentionException
+import com.spiko.fin.shared.domain.PayloadTooLargeException
 import jakarta.validation.Valid
 import jakarta.validation.constraints.DecimalMin
 import jakarta.validation.constraints.NotBlank
@@ -13,6 +14,8 @@ import org.springframework.context.annotation.Import
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.dao.PessimisticLockingFailureException
 import org.springframework.http.MediaType
+import org.springframework.http.converter.HttpMessageNotReadableException
+import org.springframework.mock.http.MockHttpInputMessage
 import org.springframework.orm.ObjectOptimisticLockingFailureException
 import org.springframework.security.test.context.support.WithMockUser
 import org.springframework.test.context.ActiveProfiles
@@ -155,7 +158,12 @@ class GlobalExceptionHandlerTest {
                 jsonPath("$.error.retryable") { value(false) }
             }
 
-        listOf("sql-check-violation", "sql-not-null-violation", "sql-fk-violation").forEach { path ->
+        listOf(
+            "sql-numeric-out-of-range",
+            "sql-check-violation",
+            "sql-not-null-violation",
+            "sql-fk-violation",
+        ).forEach { path ->
             mockMvc
                 .get("/api/v1/test-errors/$path")
                 .andExpect {
@@ -165,6 +173,14 @@ class GlobalExceptionHandlerTest {
                     jsonPath("$.error.message") { value("An unexpected internal error occurred. Please retry later.") }
                 }
         }
+
+        mockMvc
+            .get("/api/v1/test-errors/wrapped-payload-too-large")
+            .andExpect {
+                status { isPayloadTooLarge() }
+                jsonPath("$.error.code") { value("PAYLOAD_TOO_LARGE") }
+                jsonPath("$.error.retryable") { value(false) }
+            }
     }
 
     @Test
@@ -214,6 +230,18 @@ class ExceptionProbeController {
     @GetMapping("/sql-unique-violation")
     fun sqlUniqueViolation(): Unit =
         throw DataIntegrityViolationException("unique violation", SQLException("uk_users_email", "23505"))
+
+    @GetMapping("/sql-numeric-out-of-range")
+    fun sqlNumericOutOfRange(): Unit =
+        throw DataIntegrityViolationException("numeric overflow", SQLException("value out of range", "22003"))
+
+    @GetMapping("/wrapped-payload-too-large")
+    fun wrappedPayloadTooLarge(): Unit =
+        throw HttpMessageNotReadableException(
+            "body too large",
+            PayloadTooLargeException(),
+            MockHttpInputMessage(ByteArray(0)),
+        )
 
     @GetMapping("/sql-check-violation")
     fun sqlCheckViolation(): Unit =

@@ -193,9 +193,12 @@ class AuthService(
     @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = [Throwable::class])
     override fun logout(command: LogoutCommand) {
         revokeLogoutRefreshTokens(command)
-        val remainingTtl = Duration.between(clockProvider.now(), command.accessTokenExpiresAt)
-        if (!remainingTtl.isNegative && !remainingTtl.isZero) {
-            tokenDenylistPort.denylist(command.accessTokenId, remainingTtl)
+        val denylistTtl =
+            Duration
+                .between(clockProvider.now(), command.accessTokenExpiresAt)
+                .plus(jwtTokenProvider.clockSkew)
+        if (!denylistTtl.isNegative && !denylistTtl.isZero) {
+            tokenDenylistPort.denylist(command.accessTokenId, denylistTtl)
         }
 
         fintechMetrics.recordAuthEvent(ACTION_LOGOUT, OUTCOME_SUCCESS)

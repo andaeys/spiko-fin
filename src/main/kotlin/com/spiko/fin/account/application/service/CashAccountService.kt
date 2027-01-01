@@ -22,6 +22,7 @@ import com.spiko.fin.shared.domain.CanonicalLockOrder
 import com.spiko.fin.shared.domain.ClockProvider
 import com.spiko.fin.shared.domain.DomainException
 import com.spiko.fin.shared.domain.ErrorDetail
+import com.spiko.fin.shared.domain.InvalidAmountException
 import com.spiko.fin.shared.domain.LedgerTransactionId
 import com.spiko.fin.shared.domain.Money
 import com.spiko.fin.shared.domain.ResourceNotFoundException
@@ -125,6 +126,7 @@ class CashAccountService(
         try {
             val normalizedCurrency = Money.validateCurrency(spec.currency)
             val money = Money.of(spec.amount, normalizedCurrency).requirePositive("amount")
+            requireWithinSingleMutationLimit(money)
             val description = normalizeDescription(spec.description, spec.operation, money)
 
             val idempotentResult =
@@ -155,7 +157,11 @@ class CashAccountService(
                 outcome = OUTCOME_FAILURE,
                 actorId = spec.userId.toString(),
                 referenceId = AuditLogger.sanitizeReferenceId(spec.idempotencyKey),
-                details = mapOf("errorCode" to ex.errorCode.name, "currency" to spec.currency),
+                details =
+                    mapOf(
+                        "errorCode" to ex.errorCode.name,
+                        "currency" to AuditLogger.sanitizeReferenceId(spec.currency),
+                    ),
             )
             throw ex
         }
@@ -347,6 +353,21 @@ class CashAccountService(
                 )
         }
 
+    private fun requireWithinSingleMutationLimit(money: Money) {
+        if (money.amount > MAX_SINGLE_MUTATION_AMOUNT) {
+            throw InvalidAmountException(
+                message = "Amount must not exceed ${MAX_SINGLE_MUTATION_AMOUNT.toPlainString()} ${money.currency}.",
+                details =
+                    listOf(
+                        ErrorDetail(
+                            field = "amount",
+                            reason = "Must not exceed ${MAX_SINGLE_MUTATION_AMOUNT.toPlainString()}",
+                        ),
+                    ),
+            )
+        }
+    }
+
     private fun normalizeDescription(
         rawDescription: String?,
         operation: CashOperationType,
@@ -446,6 +467,7 @@ class CashAccountService(
     )
 
     companion object {
+        val MAX_SINGLE_MUTATION_AMOUNT: BigDecimal = BigDecimal("10000000.0000")
         private const val HTTP_OK = 200
         private const val MAX_DESCRIPTION_LENGTH = 500
         private const val AGGREGATE_TYPE_CASH_ACCOUNT = "CASH_ACCOUNT"

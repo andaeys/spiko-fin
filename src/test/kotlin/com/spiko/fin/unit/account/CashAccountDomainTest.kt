@@ -177,4 +177,38 @@ class CashAccountDomainTest {
         assertThatThrownBy { active.debit(Money.of("-5.0000", "USD"), updatedAt) }
             .isInstanceOf(InvalidAmountException::class.java)
     }
+
+    @Test
+    fun `USER_CASH enforces cumulative balance cap while SYSTEM control accounts remain uncapped`() {
+        val atCap =
+            CashAccount(
+                id = accountId,
+                userId = userId,
+                accountType = LedgerAccountType.USER_CASH,
+                balance = Money.of("99999999.0000", "USD"),
+                status = AccountStatus.ACTIVE,
+                version = 0L,
+                updatedAt = createdAt,
+            )
+
+        val exactMax = atCap.credit(Money.of("1.0000", "USD"), updatedAt)
+        assertThat(exactMax.balance).isEqualTo(Money.of("100000000.0000", "USD"))
+
+        assertThatThrownBy {
+            exactMax.credit(Money.of("0.0001", "USD"), updatedAt)
+        }.isInstanceOf(InvalidAmountException::class.java)
+
+        val systemPool =
+            CashAccount(
+                id = AccountId.generate(),
+                userId = null,
+                accountType = LedgerAccountType.SYSTEM_INVESTMENT_POOL,
+                balance = Money.of("100000000.0000", "USD"),
+                status = AccountStatus.ACTIVE,
+                version = 0L,
+                updatedAt = createdAt,
+            )
+        val uncapped = systemPool.credit(Money.of("50000000.0000", "USD"), updatedAt)
+        assertThat(uncapped.balance).isEqualTo(Money.of("150000000.0000", "USD"))
+    }
 }

@@ -57,4 +57,22 @@ interface IdempotencyRepository : JpaRepository<IdempotencyKeyEntity, UUID> {
         userId: UUID,
         idempotencyKey: String,
     ): IdempotencyKeyEntity?
+
+    @Modifying
+    @Query(
+        value = """
+            DELETE FROM idempotency_keys
+            WHERE id IN (
+                SELECT id
+                FROM idempotency_keys
+                WHERE expires_at <= :cutoff
+                LIMIT :batchSize
+            )
+        """,
+        nativeQuery = true,
+    )
+    fun deleteExpiredBatch(
+        @Param("cutoff") cutoff: Instant,
+        @Param("batchSize") batchSize: Int,
+    ): Int
 }

@@ -3,6 +3,7 @@ package com.spiko.fin.portfolio.adapter.out.persistence
 import com.spiko.fin.portfolio.application.port.out.HoldingRepositoryPort
 import com.spiko.fin.portfolio.domain.PortfolioHolding
 import com.spiko.fin.shared.domain.ProductId
+import com.spiko.fin.shared.domain.Quantity
 import com.spiko.fin.shared.domain.UserId
 import com.spiko.fin.shared.domain.UuidV7
 import com.spiko.fin.shared.persistence.PostgresLockTimeout
@@ -30,6 +31,14 @@ class HoldingPersistenceAdapter(
         productId: ProductId,
     ): PortfolioHolding? =
         portfolioHoldingJpaRepository.findByUserIdAndProductId(userId.value, productId.value)?.toDomain()
+
+    override fun findUnitsByUserIdAndProductId(
+        userId: UserId,
+        productId: ProductId,
+    ): Quantity? =
+        portfolioHoldingJpaRepository
+            .findUnitsByUserIdAndProductId(userId.value, productId.value)
+            ?.let(Quantity::of)
 
     override fun ensureRowExistsAndLock(
         userId: UserId,

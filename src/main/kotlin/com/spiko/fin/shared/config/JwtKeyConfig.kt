@@ -5,8 +5,10 @@ import com.nimbusds.jose.jwk.RSAKey
 import com.nimbusds.jose.jwk.source.ImmutableJWKSet
 import com.nimbusds.jose.proc.SecurityContext
 import com.spiko.fin.shared.domain.ClockProvider
+import com.spiko.fin.shared.domain.ServiceUnavailableException
 import com.spiko.fin.shared.domain.Sha256
 import io.github.oshai.kotlinlogging.KotlinLogging
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -18,6 +20,7 @@ import org.springframework.security.oauth2.core.OAuth2TokenValidator
 import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm
 import org.springframework.security.oauth2.jwt.Jwt
+import org.springframework.security.oauth2.jwt.JwtClaimValidator
 import org.springframework.security.oauth2.jwt.JwtDecoder
 import org.springframework.security.oauth2.jwt.JwtEncoder
 import org.springframework.security.oauth2.jwt.JwtIssuerValidator
@@ -30,7 +33,10 @@ import java.security.interfaces.RSAPrivateKey
 import java.security.interfaces.RSAPublicKey
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
+import java.time.Duration
 import java.util.Base64
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 
 /**
  * Holds the active RS256 asymmetric keypair and deterministic public-key fingerprint (`keyId`).
@@ -71,6 +77,60 @@ class JwtDenylistValidator(
 }
 
 /**
+ * Concurrency bulkhead around Argon2id hashing/verification backed by a fair [Semaphore]
+ * to prevent CPU and memory exhaustion during login/registration bursts.
+ */
+class BoundedPasswordEncoder(
+    private val delegate: PasswordEncoder,
+    maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
+    private val acquireTimeoutMs: Long = DEFAULT_ACQUIRE_TIMEOUT_MS,
+) : PasswordEncoder {
+    private val semaphore = Semaphore(maxConcurrency, true)
+
+    init {
+        require(maxConcurrency > 0) { "spiko.security.argon2.max-concurrency must be strictly positive." }
+        require(acquireTimeoutMs >= 0L) { "spiko.security.argon2.acquire-timeout-ms must be non-negative." }
+    }
+
+    override fun encode(rawPassword: CharSequence?): String? = withPermit { delegate.encode(rawPassword) }
+
+    override fun matches(
+        rawPassword: CharSequence?,
+        encodedPassword: String?,
+    ): Boolean = withPermit { delegate.matches(rawPassword, encodedPassword) }
+
+    override fun upgradeEncoding(encodedPassword: String?): Boolean = delegate.upgradeEncoding(encodedPassword)
+
+    private inline fun <T> withPermit(action: () -> T): T {
+        val acquired =
+            try {
+                semaphore.tryAcquire(acquireTimeoutMs, TimeUnit.MILLISECONDS)
+            } catch (ex: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw ServiceUnavailableException(
+                    message = "Authentication service interrupted. Please retry shortly.",
+                    cause = ex,
+                )
+            }
+        if (!acquired) {
+            throw ServiceUnavailableException(
+                message = "Authentication service is temporarily overloaded. Please retry shortly.",
+            )
+        }
+        return try {
+            action()
+        } finally {
+            semaphore.release()
+        }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_CONCURRENCY = 8
+        const val DEFAULT_ACQUIRE_TIMEOUT_MS = 2000L
+    }
+}
+
+/**
  * Configures RS256 JWT signing/verification keys, Argon2id password hashing, and token denylist validation.
  */
 @Configuration
@@ -105,13 +165,21 @@ class JwtKeyConfig {
                 .signatureAlgorithm(SignatureAlgorithm.RS256)
                 .build()
 
-        val timestampValidator = JwtTimestampValidator().apply { setClock(clockProvider.clock()) }
+        val timestampValidator =
+            JwtTimestampValidator(Duration.ofSeconds(jwtProperties.clockSkewSeconds)).apply {
+                setClock(clockProvider.clock())
+            }
         val issuerValidator = JwtIssuerValidator(jwtProperties.issuer)
+        val audienceValidator =
+            JwtClaimValidator<List<String>>(AUDIENCE_CLAIM) { aud ->
+                aud != null && jwtProperties.audience in aud
+            }
         val denylistValidator = JwtDenylistValidator(tokenDenylistLookup)
         decoder.setJwtValidator(
             DelegatingOAuth2TokenValidator(
                 timestampValidator,
                 issuerValidator,
+                audienceValidator,
                 denylistValidator,
             ),
         )
@@ -119,7 +187,17 @@ class JwtKeyConfig {
     }
 
     @Bean
-    fun passwordEncoder(): PasswordEncoder = Argon2PasswordEncoder.defaultsForSpringSecurity_v5_8()
+    fun passwordEncoder(
+        @Value("\${spiko.security.argon2.max-concurrency:${BoundedPasswordEncoder.DEFAULT_MAX_CONCURRENCY}}")
+        maxConcurrency: Int = BoundedPasswordEncoder.DEFAULT_MAX_CONCURRENCY,
+        @Value("\${spiko.security.argon2.acquire-timeout-ms:${BoundedPasswordEncoder.DEFAULT_ACQUIRE_TIMEOUT_MS}}")
+        acquireTimeoutMs: Long = BoundedPasswordEncoder.DEFAULT_ACQUIRE_TIMEOUT_MS,
+    ): PasswordEncoder =
+        BoundedPasswordEncoder(
+            delegate = Argon2PasswordEncoder.defaultsForSpringSecurity_v5_8(),
+            maxConcurrency = maxConcurrency,
+            acquireTimeoutMs = acquireTimeoutMs,
+        )
 
     fun buildRsaKeyMaterial(jwtProperties: JwtProperties): RsaKeyMaterial {
         val hasPublic = jwtProperties.publicKeyPem.isNotBlank()
@@ -190,6 +268,7 @@ class JwtKeyConfig {
 
     companion object {
         private const val RSA_ALGORITHM = "RSA"
+        private const val AUDIENCE_CLAIM = "aud"
         private const val MIN_RSA_KEY_BITS = 2048
         private const val KEY_ID_BYTE_COUNT = 8
         private val PEM_BOUNDARY_REGEX = Regex("-----+(?:BEGIN|END)[^-]+-----+")

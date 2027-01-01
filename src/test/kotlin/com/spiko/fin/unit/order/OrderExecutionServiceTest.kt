@@ -12,6 +12,7 @@ import com.spiko.fin.order.application.port.`in`.BuyOrderCommand
 import com.spiko.fin.order.application.port.`in`.SellOrderCommand
 import com.spiko.fin.order.application.port.out.OrderRepositoryPort
 import com.spiko.fin.order.application.service.OrderExecutionService
+import com.spiko.fin.portfolio.application.port.`in`.GetPortfolioUseCase
 import com.spiko.fin.portfolio.application.port.`in`.UpdateHoldingPort
 import com.spiko.fin.portfolio.domain.PortfolioHolding
 import com.spiko.fin.portfolio.domain.SellHoldingResult
@@ -23,6 +24,7 @@ import com.spiko.fin.shared.domain.AccountId
 import com.spiko.fin.shared.domain.BelowMinimumAmountException
 import com.spiko.fin.shared.domain.ClockProvider
 import com.spiko.fin.shared.domain.IdempotencyKeyConflictException
+import com.spiko.fin.shared.domain.InsufficientHoldingsException
 import com.spiko.fin.shared.domain.InvalidAmountException
 import com.spiko.fin.shared.domain.LedgerTransactionId
 import com.spiko.fin.shared.domain.Money
@@ -53,6 +55,7 @@ import java.util.UUID
 @DisplayName("OrderExecutionService Unit Tests")
 class OrderExecutionServiceTest {
     private val getProductUseCase = mockk<GetProductUseCase>()
+    private val getPortfolioUseCase = mockk<GetPortfolioUseCase>()
     private val tradeCashSettlementPort = mockk<TradeCashSettlementPort>()
     private val updateHoldingPort = mockk<UpdateHoldingPort>()
     private val postLedgerTransactionUseCase = mockk<PostLedgerTransactionUseCase>()
@@ -67,6 +70,7 @@ class OrderExecutionServiceTest {
     private val service =
         OrderExecutionService(
             getProductUseCase = getProductUseCase,
+            getPortfolioUseCase = getPortfolioUseCase,
             tradeCashSettlementPort = tradeCashSettlementPort,
             updateHoldingPort = updateHoldingPort,
             postLedgerTransactionUseCase = postLedgerTransactionUseCase,
@@ -102,6 +106,7 @@ class OrderExecutionServiceTest {
         val product = sampleProduct(feeBps = 25)
         val ledgerSlot = slot<PostLedgerTransactionCommand>()
         every { getProductUseCase.getProductsByIds(listOf(productId)) } returns mapOf(productId to product)
+        every { getProductUseCase.getAuthoritativeProductForShare(productId) } returns product
         every { tradeCashSettlementPort.settleBuy(any()) } returns
             TradeCashSettlementResult(
                 userAccount = SettledCashLeg(userAccountId, Money.of("498.7500")),
@@ -134,6 +139,7 @@ class OrderExecutionServiceTest {
         verify(exactly = 1) { getProductUseCase.getProductsByIds(listOf(productId)) }
         verify(exactly = 0) { getProductUseCase.getProduct(any()) }
         verifyOrder {
+            getProductUseCase.getAuthoritativeProductForShare(productId)
             tradeCashSettlementPort.settleBuy(any())
             updateHoldingPort.applyBuy(any())
             postLedgerTransactionUseCase.post(any())
@@ -150,6 +156,7 @@ class OrderExecutionServiceTest {
         val product = sampleProduct(feeBps = 0)
         val ledgerSlot = slot<PostLedgerTransactionCommand>()
         every { getProductUseCase.getProductsByIds(listOf(productId)) } returns mapOf(productId to product)
+        every { getProductUseCase.getAuthoritativeProductForShare(productId) } returns product
         every { tradeCashSettlementPort.settleBuy(any()) } returns
             TradeCashSettlementResult(
                 userAccount = SettledCashLeg(userAccountId, Money.of("500.0000")),
@@ -174,6 +181,8 @@ class OrderExecutionServiceTest {
         val product = sampleProduct(nav = "150.00000000", feeBps = 25)
         val ledgerSlot = slot<PostLedgerTransactionCommand>()
         every { getProductUseCase.getProductsByIds(listOf(productId)) } returns mapOf(productId to product)
+        every { getProductUseCase.getAuthoritativeProductForShare(productId) } returns product
+        every { getPortfolioUseCase.findHoldingUnitsOrNull(userId, productId) } returns Quantity.of("4.00000000")
         every { tradeCashSettlementPort.settleSell(any()) } returns
             TradeCashSettlementResult(
                 userAccount = SettledCashLeg(userAccountId, Money.of("598.5000")),
@@ -198,6 +207,8 @@ class OrderExecutionServiceTest {
         assertThat(ledgerSlot.captured.referenceType).isEqualTo(LedgerReferenceType.SELL)
         assertThat(ledgerSlot.captured.entries).hasSize(3)
         verifyOrder {
+            getProductUseCase.getAuthoritativeProductForShare(productId)
+            getPortfolioUseCase.findHoldingUnitsOrNull(userId, productId)
             tradeCashSettlementPort.settleSell(any())
             updateHoldingPort.applySell(any())
             postLedgerTransactionUseCase.post(any())
@@ -207,9 +218,86 @@ class OrderExecutionServiceTest {
     }
 
     @Test
+    fun `zero-holding sell fast-fails with InsufficientHoldingsException without locking cash settlement`() {
+        val product = sampleProduct(nav = "100.00000000", feeBps = 25)
+        every { getProductUseCase.getProductsByIds(listOf(productId)) } returns mapOf(productId to product)
+        every { getProductUseCase.getAuthoritativeProductForShare(productId) } returns product
+        every { getPortfolioUseCase.findHoldingUnitsOrNull(userId, productId) } returns null
+
+        assertThatThrownBy {
+            service.sell(SellOrderCommand(userId, productId, BigDecimal("1.00000000"), "idem-zero-hold"))
+        }.isInstanceOf(InsufficientHoldingsException::class.java)
+
+        verify(exactly = 0) { tradeCashSettlementPort.settleSell(any()) }
+        verify(exactly = 0) { updateHoldingPort.applySell(any()) }
+    }
+
+    @Test
+    fun `sub-dollar partial sell is rejected before settlement`() {
+        val product = sampleProduct(nav = "10.00000000", feeBps = 25)
+        every { getProductUseCase.getProductsByIds(listOf(productId)) } returns mapOf(productId to product)
+        every { getProductUseCase.getAuthoritativeProductForShare(productId) } returns product
+        every { getPortfolioUseCase.findHoldingUnitsOrNull(userId, productId) } returns Quantity.of("0.05000000")
+
+        // 0.01 * 10 = $0.10 < $1.00 and partial (0.01 < 0.05) -> rejected without locking cash accounts
+        assertThatThrownBy {
+            service.sell(SellOrderCommand(userId, productId, BigDecimal("0.01000000"), "idem-micro-partial"))
+        }.isInstanceOf(BelowMinimumAmountException::class.java)
+        verify(exactly = 0) { tradeCashSettlementPort.settleSell(any()) }
+    }
+
+    @Test
+    fun `sub-dollar full close-out succeeds with min fee while concurrent partial race is rejected`() {
+        val product = sampleProduct(nav = "10.00000000", feeBps = 25)
+        every { getProductUseCase.getProductsByIds(listOf(productId)) } returns mapOf(productId to product)
+        every { getProductUseCase.getAuthoritativeProductForShare(productId) } returns product
+        every { getPortfolioUseCase.findHoldingUnitsOrNull(userId, productId) } returns Quantity.of("0.00100000")
+        every { tradeCashSettlementPort.settleSell(any()) } returns
+            TradeCashSettlementResult(
+                userAccount = SettledCashLeg(userAccountId, Money.of("0.0099")),
+                investmentPoolAccount = SettledCashLeg(poolAccountId, Money.of("-0.0100")),
+                feeRevenueAccount = SettledCashLeg(feeAccountId, Money.of("0.0001")),
+            )
+        every { updateHoldingPort.applySell(any()) } returns
+            SellHoldingResult(
+                holding = PortfolioHolding.empty(userId, productId, "USD", now),
+                costBasisRemoved = Money.of("0.0100"),
+                tradeRealizedPnl = Money.of("-0.0001"),
+            )
+        every { postLedgerTransactionUseCase.post(any()) } answers {
+            val cmd = firstArg<PostLedgerTransactionCommand>()
+            LedgerTransaction.create(cmd.referenceType, cmd.referenceId, cmd.description, cmd.entries, now, ledgerTxId)
+        }
+
+        // 0.0010 * 10 = 0.0100, rawFee = 0.000025 -> UP 0.0001 floor
+        val dustCloseOut =
+            service.sell(SellOrderCommand(userId, productId, BigDecimal("0.00100000"), "idem-dust-full"))
+        assertThat(dustCloseOut.order.grossAmount).isEqualTo(Money.of("0.0100"))
+        assertThat(dustCloseOut.order.feeAmount).isEqualTo(Money.of("0.0001"))
+        assertThat(dustCloseOut.order.netAmount).isEqualTo(Money.of("0.0099"))
+
+        // Concurrent buy race: pre-lock looked like full close-out, post-lock remaining units > 0 -> reject
+        val remainingHolding =
+            PortfolioHolding
+                .empty(userId, productId, "USD", now)
+                .applyBuy(Quantity.of("1.00000000"), Money.of("10.0000"), now)
+        every { updateHoldingPort.applySell(any()) } returns
+            SellHoldingResult(
+                holding = remainingHolding,
+                costBasisRemoved = Money.of("0.0100"),
+                tradeRealizedPnl = Money.of("-0.0001"),
+            )
+        assertThatThrownBy {
+            service.sell(SellOrderCommand(userId, productId, BigDecimal("0.00100000"), "idem-dust-race"))
+        }.isInstanceOf(BelowMinimumAmountException::class.java)
+    }
+
+    @Test
     fun `suspended product, below minimum, and idempotency conflict record failure metrics and rethrow`() {
         every { getProductUseCase.getProductsByIds(listOf(productId)) } returns
             mapOf(productId to sampleProduct(status = ProductStatus.SUSPENDED))
+        every { getProductUseCase.getAuthoritativeProductForShare(productId) } returns
+            sampleProduct(status = ProductStatus.SUSPENDED)
         assertThatThrownBy {
             service.buy(BuyOrderCommand(userId, productId, BigDecimal("100.0000"), "USD", "idem-susp"))
         }.isInstanceOf(ProductNotTradableException::class.java)
@@ -217,6 +305,8 @@ class OrderExecutionServiceTest {
 
         every { getProductUseCase.getProductsByIds(listOf(productId)) } returns
             mapOf(productId to sampleProduct(minAmount = "100.0000"))
+        every { getProductUseCase.getAuthoritativeProductForShare(productId) } returns
+            sampleProduct(minAmount = "100.0000")
         assertThatThrownBy {
             service.buy(BuyOrderCommand(userId, productId, BigDecimal("50.0000"), "USD", "idem-min"))
         }.isInstanceOf(BelowMinimumAmountException::class.java)

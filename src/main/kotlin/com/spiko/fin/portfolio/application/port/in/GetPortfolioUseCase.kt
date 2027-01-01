@@ -4,6 +4,7 @@ import com.spiko.fin.portfolio.domain.HoldingValuation
 import com.spiko.fin.portfolio.domain.PortfolioSummary
 import com.spiko.fin.shared.domain.Money
 import com.spiko.fin.shared.domain.ProductId
+import com.spiko.fin.shared.domain.Quantity
 import com.spiko.fin.shared.domain.UserId
 
 /**
@@ -19,4 +20,9 @@ interface GetPortfolioUseCase {
         userId: UserId,
         productId: ProductId,
     ): HoldingValuation
+
+    fun findHoldingUnitsOrNull(
+        userId: UserId,
+        productId: ProductId,
+    ): Quantity?
 }

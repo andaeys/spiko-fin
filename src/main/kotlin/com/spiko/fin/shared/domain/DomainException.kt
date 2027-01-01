@@ -128,3 +128,14 @@ class LedgerImbalanceException(
     message: String = ErrorCode.LEDGER_IMBALANCE.defaultMessage,
     details: List<ErrorDetail> = emptyList(),
 ) : DomainException(ErrorCode.LEDGER_IMBALANCE, message, details)
+
+class PayloadTooLargeException(
+    message: String = ErrorCode.PAYLOAD_TOO_LARGE.defaultMessage,
+    details: List<ErrorDetail> = emptyList(),
+) : DomainException(ErrorCode.PAYLOAD_TOO_LARGE, message, details)
+
+class ServiceUnavailableException(
+    message: String = ErrorCode.SERVICE_UNAVAILABLE.defaultMessage,
+    details: List<ErrorDetail> = emptyList(),
+    cause: Throwable? = null,
+) : DomainException(ErrorCode.SERVICE_UNAVAILABLE, message, details, cause)

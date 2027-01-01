@@ -21,6 +21,8 @@ interface ProductRepositoryPort {
 
     fun findById(productId: ProductId): InvestmentProduct?
 
+    fun findByIdForShare(productId: ProductId): InvestmentProduct?
+
     fun findAllByIds(productIds: Collection<ProductId>): Map<ProductId, InvestmentProduct>
 
     fun existsByCode(code: String): Boolean

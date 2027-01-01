@@ -33,6 +33,7 @@ import com.spiko.fin.shared.outbox.OutboxEventPublisher
 import io.micrometer.observation.annotation.Observed
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Isolation
+import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
 import java.math.BigDecimal
 import java.time.Instant
@@ -95,6 +96,14 @@ class ProductService(
         productCachePort.putProduct(product)
         return product
     }
+
+    @Observed(name = "spiko.product.get-for-share")
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = [Throwable::class])
+    override fun getAuthoritativeProductForShare(productId: ProductId): InvestmentProduct =
+        productRepositoryPort.findByIdForShare(productId)
+            ?: throw ResourceNotFoundException(
+                message = "Investment product '$productId' not found.",
+            )
 
     @Observed(name = "spiko.product.get-batch")
     @Transactional(readOnly = true)

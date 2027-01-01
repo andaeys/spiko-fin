@@ -3,8 +3,11 @@ package com.spiko.fin.shared.web
 import com.spiko.fin.shared.domain.DomainException
 import com.spiko.fin.shared.domain.ErrorCode
 import com.spiko.fin.shared.domain.ErrorDetail
+import com.spiko.fin.shared.domain.PayloadTooLargeException
 import com.spiko.fin.shared.domain.RateLimitExceededException
 import com.spiko.fin.shared.observability.FintechMetrics
+import com.spiko.fin.shared.observability.SensitiveDataMasker
+import com.spiko.fin.shared.persistence.SqlStateExtractor
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.api.trace.StatusCode
@@ -26,7 +29,6 @@ import org.springframework.web.bind.annotation.ExceptionHandler
 import org.springframework.web.bind.annotation.RestControllerAdvice
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException
 import org.springframework.web.servlet.resource.NoResourceFoundException
-import java.sql.SQLException
 
 /**
  * Global MVC exception handler guaranteeing every error returns the unified [ApiResponse] contract
@@ -82,7 +84,8 @@ class GlobalExceptionHandler(
 
     @ExceptionHandler(MissingRequestHeaderException::class)
     fun handleMissingHeader(ex: MissingRequestHeaderException): ResponseEntity<ApiResponse<Nothing>> {
-        log.warn { "Missing required header: ${ex.headerName}" }
+        val sanitizedHeader = SensitiveDataMasker.sanitizeForLog(ex.headerName)
+        log.warn { "Missing required header: $sanitizedHeader" }
         return buildResponse(
             errorCode = ErrorCode.MISSING_REQUIRED_HEADER,
             message = "Required header '${ex.headerName}' is missing.",
@@ -92,6 +95,10 @@ class GlobalExceptionHandler(
 
     @ExceptionHandler(HttpMessageNotReadableException::class)
     fun handleMalformedBody(ex: HttpMessageNotReadableException): ResponseEntity<ApiResponse<Nothing>> {
+        if (hasCause<PayloadTooLargeException>(ex)) {
+            log.warn { "Request payload exceeded maximum allowed body size." }
+            return buildResponse(ErrorCode.PAYLOAD_TOO_LARGE)
+        }
         log.warn { "Malformed request body: ${ex.mostSpecificCause.javaClass.simpleName}" }
         return buildResponse(ErrorCode.MALFORMED_REQUEST_BODY)
     }
@@ -115,13 +122,13 @@ class GlobalExceptionHandler(
 
     @ExceptionHandler(NoResourceFoundException::class)
     fun handleNotFound(ex: NoResourceFoundException): ResponseEntity<ApiResponse<Nothing>> {
-        log.warn { "Resource not found: /${ex.resourcePath}" }
+        log.warn { "Resource not found: /${SensitiveDataMasker.sanitizeForLog(ex.resourcePath)}" }
         return buildResponse(ErrorCode.RESOURCE_NOT_FOUND)
     }
 
     @ExceptionHandler(HttpRequestMethodNotSupportedException::class)
     fun handleMethodNotAllowed(ex: HttpRequestMethodNotSupportedException): ResponseEntity<ApiResponse<Nothing>> {
-        log.warn { "HTTP method not allowed: ${ex.method}" }
+        log.warn { "HTTP method not allowed: ${SensitiveDataMasker.sanitizeForLog(ex.method)}" }
         return buildResponse(ErrorCode.METHOD_NOT_ALLOWED)
     }
 
@@ -155,33 +162,30 @@ class GlobalExceptionHandler(
 
     @ExceptionHandler(DataIntegrityViolationException::class)
     fun handleDataIntegrityViolation(ex: DataIntegrityViolationException): ResponseEntity<ApiResponse<Nothing>> {
-        val sqlState = findSqlState(ex)
+        val sqlState = SqlStateExtractor.findSqlState(ex)
         return when (sqlState) {
-            SQLSTATE_CHECK_VIOLATION,
-            SQLSTATE_NOT_NULL_VIOLATION,
-            SQLSTATE_FOREIGN_KEY_VIOLATION,
-            -> {
+            SqlStateExtractor.SQLSTATE_UNIQUE_VIOLATION, null -> {
+                log.warn { "Data integrity violation: ${ex.mostSpecificCause.javaClass.simpleName} sqlState=$sqlState" }
+                buildResponse(ErrorCode.RESOURCE_ALREADY_EXISTS)
+            }
+            else -> {
                 log.error(ex) { "Database integrity constraint failure: sqlState=$sqlState" }
                 recordSpanError(ex)
                 buildResponse(ErrorCode.INTERNAL_SERVER_ERROR)
             }
-            else -> {
-                log.warn { "Data integrity violation: ${ex.mostSpecificCause.javaClass.simpleName} sqlState=$sqlState" }
-                buildResponse(ErrorCode.RESOURCE_ALREADY_EXISTS)
-            }
         }
     }
 
-    private fun findSqlState(root: Throwable): String? {
+    private inline fun <reified T : Throwable> hasCause(root: Throwable): Boolean {
         val visited = mutableSetOf<Throwable>()
         var current: Throwable? = root
         while (current != null && visited.add(current) && visited.size <= MAX_CAUSE_DEPTH) {
-            if (current is SQLException && !current.sqlState.isNullOrBlank()) {
-                return current.sqlState
+            if (current is T) {
+                return true
             }
             current = current.cause
         }
-        return null
+        return false
     }
 
     @ExceptionHandler(Exception::class)
@@ -215,8 +219,5 @@ class GlobalExceptionHandler(
     companion object {
         private const val HTTP_SERVER_ERROR_THRESHOLD = 500
         private const val MAX_CAUSE_DEPTH = 16
-        private const val SQLSTATE_NOT_NULL_VIOLATION = "23502"
-        private const val SQLSTATE_FOREIGN_KEY_VIOLATION = "23503"
-        private const val SQLSTATE_CHECK_VIOLATION = "23514"
     }
 }

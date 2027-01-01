@@ -198,6 +198,38 @@ class ProductControllerWebMvcTest {
     }
 
     @Test
+    fun `GET product detail and price history deny SUSPENDED product to non-admins and allow ADMIN`() {
+        val suspendedProduct = sampleProduct.copy(status = ProductStatus.SUSPENDED)
+        every { getProductUseCase.getProduct(ProductId(productUuid)) } returns suspendedProduct
+        every { getProductUseCase.getPriceHistory(any()) } returns
+            ProductPricePage(listOf(samplePricePoint), 0, 20, 1L, 1, false, false)
+
+        listOf("INVESTOR", "AUDITOR").forEach { role ->
+            mockMvc
+                .get("/api/v1/products/$productUuid") { with(roleJwt(userUuid, role)) }
+                .andExpect {
+                    status { isForbidden() }
+                    jsonPath("$.error.code") { value("FORBIDDEN") }
+                }
+
+            mockMvc
+                .get("/api/v1/products/$productUuid/prices") { with(roleJwt(userUuid, role)) }
+                .andExpect {
+                    status { isForbidden() }
+                    jsonPath("$.error.code") { value("FORBIDDEN") }
+                }
+        }
+
+        mockMvc
+            .get("/api/v1/products/$productUuid") { with(roleJwt(userUuid, "ADMIN")) }
+            .andExpect { status { isOk() } }
+
+        mockMvc
+            .get("/api/v1/products/$productUuid/prices") { with(roleJwt(userUuid, "ADMIN")) }
+            .andExpect { status { isOk() } }
+    }
+
+    @Test
     fun `GET product detail and price history serialize BigDecimal values as plain strings`() {
         val historySlot = slot<GetPriceHistoryQuery>()
         every { getProductUseCase.getProduct(ProductId(productUuid)) } returns sampleProduct

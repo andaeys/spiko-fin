@@ -7,7 +7,7 @@
     <springProfile name="!prod">
         <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
             <encoder>
-                <pattern>%clr(%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX}){faint} %clr(%5p) %clr([${APP_NAME},%X{traceId:-},%X{spanId:-},%X{requestId:-}]){magenta} %clr(%-40.40logger{39}){cyan} : %m%n%wEx</pattern>
+                <pattern>%clr(%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX}){faint} %clr(%5p) %clr([${APP_NAME},%X{traceId:-},%X{spanId:-},%X{requestId:-}]){magenta} %clr(%-40.40logger{39}){cyan} : %replace(%m){'[\r\n\t\x1b\p{Cntrl}]',' '}%n%wEx</pattern>
                 <charset>UTF-8</charset>
             </encoder>
         </appender>
@@ -23,7 +23,7 @@
             <captureCodeAttributes>false</captureCodeAttributes>
             <captureMarkerAttribute>true</captureMarkerAttribute>
             <captureKeyValuePairAttributes>true</captureKeyValuePairAttributes>
-            <captureMdcAttributes>requestId,userId,idempotencyKey</captureMdcAttributes>
+            <captureMdcAttributes>requestId,userId</captureMdcAttributes>
         </appender>
 
         <root level="INFO">

@@ -1,9 +1,12 @@
 package com.spiko.fin.unit.shared
 
+import com.spiko.fin.shared.config.BoundedPasswordEncoder
 import com.spiko.fin.shared.config.JwtDenylistValidator
 import com.spiko.fin.shared.config.JwtKeyConfig
 import com.spiko.fin.shared.config.JwtProperties
 import com.spiko.fin.shared.config.TokenDenylistLookup
+import com.spiko.fin.shared.domain.ClockProvider
+import com.spiko.fin.shared.domain.ServiceUnavailableException
 import com.spiko.fin.shared.domain.Sha256
 import com.spiko.fin.shared.domain.UnauthorizedException
 import com.spiko.fin.shared.domain.UserId
@@ -12,13 +15,24 @@ import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import org.springframework.security.crypto.password.PasswordEncoder
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm
+import org.springframework.security.oauth2.jwt.JwsHeader
 import org.springframework.security.oauth2.jwt.Jwt
+import org.springframework.security.oauth2.jwt.JwtClaimsSet
+import org.springframework.security.oauth2.jwt.JwtEncoderParameters
+import org.springframework.security.oauth2.jwt.JwtValidationException
 import java.security.KeyPair
 import java.security.KeyPairGenerator
+import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneOffset
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 @DisplayName("JwtKeyConfig, JwtDenylistValidator & AuthenticatedUser Unit Tests")
 class JwtKeyConfigAndValidatorTest {
@@ -145,13 +159,121 @@ class JwtKeyConfigAndValidatorTest {
     }
 
     @Test
-    fun `JwtProperties fails fast on blank issuer or non-positive TTLs`() {
+    fun `JwtProperties fails fast on blank issuer, blank audience, negative skew, or non-positive TTLs`() {
         assertThatThrownBy { JwtProperties(issuer = "   ") }
+            .isInstanceOf(IllegalArgumentException::class.java)
+        assertThatThrownBy { JwtProperties(audience = "   ") }
+            .isInstanceOf(IllegalArgumentException::class.java)
+        assertThatThrownBy { JwtProperties(clockSkewSeconds = -1L) }
             .isInstanceOf(IllegalArgumentException::class.java)
         assertThatThrownBy { JwtProperties(accessTokenTtl = Duration.ZERO) }
             .isInstanceOf(IllegalArgumentException::class.java)
         assertThatThrownBy { JwtProperties(refreshTokenTtl = Duration.ofSeconds(-1)) }
             .isInstanceOf(IllegalArgumentException::class.java)
+    }
+
+    @Test
+    fun `jwtDecoder rejects missing or wrong audience and enforces configured clock skew and denylist`() {
+        val now = Instant.parse("2026-12-08T10:00:00Z")
+        val properties =
+            JwtProperties(
+                issuer = "spiko-fin-test",
+                audience = "spiko-fin-api",
+                clockSkewSeconds = 30L,
+                allowEphemeralKeyGeneration = true,
+            )
+        val keyMaterial = keyConfig.buildRsaKeyMaterial(properties)
+        val encoder = keyConfig.jwtEncoder(keyMaterial)
+        val decoder =
+            keyConfig.jwtDecoder(
+                keyMaterial = keyMaterial,
+                jwtProperties = properties,
+                clockProvider = fixedClock(now),
+                tokenDenylistLookup = TokenDenylistLookup { it == "jti-revoked-skew" },
+            )
+        val sign = { id: String, aud: List<String>?, exp: Instant ->
+            signTestJwt(encoder, keyMaterial.keyId, id, aud, now.minusSeconds(120) to exp)
+        }
+
+        assertThatThrownBy { decoder.decode(sign("jti-no-aud", null, now.plusSeconds(60))) }
+            .isInstanceOf(JwtValidationException::class.java)
+        assertThatThrownBy { decoder.decode(sign("jti-wrong-aud", listOf("other"), now.plusSeconds(60))) }
+            .isInstanceOf(JwtValidationException::class.java)
+        assertThat(decoder.decode(sign("jti-valid-skew", listOf("spiko-fin-api"), now.minusSeconds(5))).id)
+            .isEqualTo("jti-valid-skew")
+        assertThatThrownBy { decoder.decode(sign("jti-revoked-skew", listOf("spiko-fin-api"), now.minusSeconds(5))) }
+            .isInstanceOf(JwtValidationException::class.java)
+        assertThatThrownBy { decoder.decode(sign("jti-expired", listOf("spiko-fin-api"), now.minusSeconds(31))) }
+            .isInstanceOf(JwtValidationException::class.java)
+    }
+
+    private fun signTestJwt(
+        encoder: org.springframework.security.oauth2.jwt.JwtEncoder,
+        keyId: String,
+        id: String,
+        audience: List<String>?,
+        validity: Pair<Instant, Instant>,
+    ): String {
+        val header = JwsHeader.with(SignatureAlgorithm.RS256).keyId(keyId).build()
+        val builder =
+            JwtClaimsSet
+                .builder()
+                .issuer("spiko-fin-test")
+                .subject(UUID.randomUUID().toString())
+                .id(id)
+                .issuedAt(validity.first)
+                .expiresAt(validity.second)
+        if (audience != null) {
+            builder.audience(audience)
+        }
+        return encoder.encode(JwtEncoderParameters.from(header, builder.build())).tokenValue
+    }
+
+    private fun fixedClock(instant: Instant): ClockProvider =
+        object : ClockProvider {
+            override fun clock(): Clock = Clock.fixed(instant, ZoneOffset.UTC)
+        }
+
+    @Test
+    fun `BoundedPasswordEncoder rejects with ServiceUnavailableException when semaphore permits are exhausted`() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val blockingDelegate =
+            object : PasswordEncoder {
+                override fun encode(rawPassword: CharSequence?): String {
+                    entered.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    return "hash"
+                }
+
+                override fun matches(
+                    rawPassword: CharSequence?,
+                    encodedPassword: String?,
+                ): Boolean {
+                    entered.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    return true
+                }
+            }
+        val encoder = BoundedPasswordEncoder(delegate = blockingDelegate, maxConcurrency = 1, acquireTimeoutMs = 50L)
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val holder = executor.submit<String?> { encoder.encode("pw") }
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue()
+
+            assertThatThrownBy { encoder.matches("pw", "hash") }
+                .isInstanceOf(ServiceUnavailableException::class.java)
+                .satisfies({ ex ->
+                    assertThat((ex as ServiceUnavailableException).errorCode.httpStatus).isEqualTo(503)
+                })
+
+            release.countDown()
+            assertThat(holder.get(5, TimeUnit.SECONDS)).isEqualTo("hash")
+            assertThat(encoder.matches("pw", "hash")).isTrue()
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
     }
 
     @Test
