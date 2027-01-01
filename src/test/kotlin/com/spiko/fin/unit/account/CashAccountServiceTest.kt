@@ -298,6 +298,71 @@ class CashAccountServiceTest {
         ).isEqualTo(2.0)
     }
 
+    @Test
+    fun `deposit and withdraw reject amounts exceeding single mutation cap at service layer`() {
+        assertThatThrownBy {
+            service.deposit(
+                DepositCommand(
+                    userId = userId,
+                    amount = BigDecimal("10000000.0001"),
+                    currency = "USD",
+                    idempotencyKey = "dep-over-cap",
+                ),
+            )
+        }.isInstanceOf(InvalidAmountException::class.java)
+
+        assertThatThrownBy {
+            service.withdraw(
+                WithdrawCommand(
+                    userId = userId,
+                    amount = BigDecimal("10000000.0001"),
+                    currency = "USD",
+                    idempotencyKey = "wd-over-cap",
+                ),
+            )
+        }.isInstanceOf(InvalidAmountException::class.java)
+
+        verify(exactly = 0) { idempotencyService.execute<Any>(any(), any(), any()) }
+    }
+
+    @Test
+    fun `deposit sanitizes CRLF currency value in failure audit logging`() {
+        val spyAuditLogger = mockk<AuditLogger>(relaxed = true)
+        val serviceWithAudit =
+            CashAccountService(
+                cashAccountRepositoryPort = cashAccountRepositoryPort,
+                postLedgerTransactionUseCase = postLedgerTransactionUseCase,
+                idempotencyService = idempotencyService,
+                outboxEventPublisher = outboxEventPublisher,
+                clockProvider = clockProvider,
+                auditLogger = spyAuditLogger,
+                fintechMetrics = fintechMetrics,
+            )
+
+        assertThatThrownBy {
+            serviceWithAudit.deposit(
+                DepositCommand(
+                    userId = userId,
+                    amount = BigDecimal("10.00"),
+                    currency = "US\r\nD",
+                    idempotencyKey = "dep-crlf-001",
+                ),
+            )
+        }.isInstanceOf(ValidationException::class.java)
+
+        val detailsSlot = slot<Map<String, Any?>>()
+        verify {
+            spyAuditLogger.logFinancialEvent(
+                event = "CASH_DEPOSIT",
+                outcome = "failure",
+                actorId = userId.toString(),
+                referenceId = "dep-crlf-001",
+                details = capture(detailsSlot),
+            )
+        }
+        assertThat(detailsSlot.captured["currency"]).isEqualTo("USD")
+    }
+
     private fun verifyDepositFlow(
         userAccount: CashAccount,
         clearingAccount: CashAccount,

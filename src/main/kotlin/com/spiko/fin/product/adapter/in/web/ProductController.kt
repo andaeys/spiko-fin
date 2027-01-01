@@ -44,8 +44,7 @@ class ProductController(
         @RequestParam(defaultValue = "20") size: Int = ListProductsQuery.DEFAULT_SIZE,
         authentication: Authentication? = null,
     ): ResponseEntity<ApiResponse<PageResponse<ProductResponse>>> {
-        val isAdmin = authentication?.authorities?.any { it.authority == ROLE_ADMIN_AUTHORITY } == true
-        if (status != ProductStatus.ACTIVE && !isAdmin) {
+        if (status != ProductStatus.ACTIVE && !isAdmin(authentication)) {
             throw ForbiddenException("Only administrators may filter products by status '$status'.")
         }
         return listProductsUseCase
@@ -64,8 +63,10 @@ class ProductController(
     @Operation(summary = "Retrieve an investment product by identifier")
     fun getProduct(
         @PathVariable id: UUID,
+        authentication: Authentication? = null,
     ): ResponseEntity<ApiResponse<ProductResponse>> {
         val product = getProductUseCase.getProduct(ProductId(id))
+        requireVisibleToCaller(product.status, authentication)
         return ResponseEntity.ok(
             ApiResponse.ok(ProductResponse.from(product), responseWriter.buildMeta()),
         )
@@ -78,15 +79,34 @@ class ProductController(
         @PathVariable id: UUID,
         @RequestParam(defaultValue = "0") page: Int = GetPriceHistoryQuery.DEFAULT_PAGE,
         @RequestParam(defaultValue = "20") size: Int = GetPriceHistoryQuery.DEFAULT_SIZE,
-    ): ResponseEntity<ApiResponse<PageResponse<ProductPricePointResponse>>> =
-        getProductUseCase
+        authentication: Authentication? = null,
+    ): ResponseEntity<ApiResponse<PageResponse<ProductPricePointResponse>>> {
+        val productId = ProductId(id)
+        if (!isAdmin(authentication)) {
+            val product = getProductUseCase.getProduct(productId)
+            requireVisibleToCaller(product.status, authentication)
+        }
+        return getProductUseCase
             .getPriceHistory(
                 GetPriceHistoryQuery(
-                    productId = ProductId(id),
+                    productId = productId,
                     page = page,
                     size = size,
                 ),
             ).toPageResponse(responseWriter)
+    }
+
+    private fun isAdmin(authentication: Authentication?): Boolean =
+        authentication?.authorities?.any { it.authority == ROLE_ADMIN_AUTHORITY } == true
+
+    private fun requireVisibleToCaller(
+        status: ProductStatus,
+        authentication: Authentication?,
+    ) {
+        if (status != ProductStatus.ACTIVE && !isAdmin(authentication)) {
+            throw ForbiddenException("Only administrators may access products with status '$status'.")
+        }
+    }
 
     companion object {
         private const val ROLE_ADMIN_AUTHORITY = "ROLE_ADMIN"

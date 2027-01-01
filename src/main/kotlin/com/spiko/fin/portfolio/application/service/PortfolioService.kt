@@ -18,6 +18,7 @@ import com.spiko.fin.shared.domain.HoldingLockKey
 import com.spiko.fin.shared.domain.InsufficientHoldingsException
 import com.spiko.fin.shared.domain.Money
 import com.spiko.fin.shared.domain.ProductId
+import com.spiko.fin.shared.domain.Quantity
 import com.spiko.fin.shared.domain.ResourceNotFoundException
 import com.spiko.fin.shared.domain.UserId
 import io.micrometer.observation.annotation.Observed
@@ -78,6 +79,13 @@ class PortfolioService(
         val product = getProductUseCase.getProduct(productId)
         return HoldingValuation.calculate(holding.withCurrency(product.currency), product)
     }
+
+    @Observed(name = "spiko.portfolio.holding-units")
+    @Transactional(readOnly = true)
+    override fun findHoldingUnitsOrNull(
+        userId: UserId,
+        productId: ProductId,
+    ): Quantity? = holdingRepositoryPort.findByUserIdAndProductId(userId, productId)?.units
 
     @Observed(name = "spiko.portfolio.apply-buy")
     @Transactional(propagation = Propagation.MANDATORY, rollbackFor = [Throwable::class])

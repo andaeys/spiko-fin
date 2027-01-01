@@ -9,9 +9,15 @@ import com.spiko.fin.product.domain.ProductStatus
 import com.spiko.fin.product.domain.ProductType
 import com.spiko.fin.shared.domain.ProductId
 import com.spiko.fin.shared.domain.ResourceAlreadyExistsException
+import com.spiko.fin.shared.persistence.PostgresLockTimeout
+import jakarta.persistence.EntityManager
+import jakarta.persistence.PersistenceContext
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.data.domain.PageRequest
 import org.springframework.stereotype.Component
+import java.sql.SQLException
+import java.util.Collections
+import java.util.IdentityHashMap
 
 /**
  * JPA outbound persistence adapter for investment products and append-only NAV price history.
@@ -21,6 +27,9 @@ class ProductPersistenceAdapter(
     private val investmentProductJpaRepository: InvestmentProductJpaRepository,
     private val productPriceHistoryJpaRepository: ProductPriceHistoryJpaRepository,
 ) : ProductRepositoryPort {
+    @PersistenceContext
+    private lateinit var entityManager: EntityManager
+
     override fun findAll(
         productType: ProductType?,
         status: ProductStatus?,
@@ -47,6 +56,11 @@ class ProductPersistenceAdapter(
     override fun findById(productId: ProductId): InvestmentProduct? =
         investmentProductJpaRepository.findById(productId.value).orElse(null)?.toDomain()
 
+    override fun findByIdForShare(productId: ProductId): InvestmentProduct? {
+        PostgresLockTimeout.apply(entityManager)
+        return investmentProductJpaRepository.findByIdForShare(productId.value)?.toDomain()
+    }
+
     override fun findAllByIds(productIds: Collection<ProductId>): Map<ProductId, InvestmentProduct> {
         if (productIds.isEmpty()) {
             return emptyMap()
@@ -71,10 +85,13 @@ class ProductPersistenceAdapter(
                     InvestmentProductJpaEntity.fromDomain(product, isNew = true),
                 )
             } catch (ex: DataIntegrityViolationException) {
-                throw ResourceAlreadyExistsException(
-                    message = "Product with code '${product.code}' already exists.",
-                    cause = ex,
-                )
+                if (isUniqueViolation(ex)) {
+                    throw ResourceAlreadyExistsException(
+                        message = "Product with code '${product.code}' already exists.",
+                        cause = ex,
+                    )
+                }
+                throw ex
             }
         productPriceHistoryJpaRepository.save(ProductPriceHistoryJpaEntity.fromDomain(initialPricePoint))
         return saved.toDomain()
@@ -117,5 +134,24 @@ class ProductPersistenceAdapter(
             hasNext = result.hasNext(),
             hasPrevious = result.hasPrevious(),
         )
+    }
+
+    private fun isUniqueViolation(ex: Throwable): Boolean {
+        val visited = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
+        var current: Throwable? = ex
+        var depth = 0
+        while (current != null && depth < MAX_CAUSE_DEPTH && visited.add(current)) {
+            if (current is SQLException && current.sqlState == UNIQUE_VIOLATION_SQL_STATE) {
+                return true
+            }
+            current = current.cause
+            depth++
+        }
+        return false
+    }
+
+    companion object {
+        private const val UNIQUE_VIOLATION_SQL_STATE = "23505"
+        private const val MAX_CAUSE_DEPTH = 16
     }
 }

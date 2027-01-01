@@ -37,14 +37,17 @@ class FinancialRoundingTest {
     @CsvSource(
         "500.0000, 25, 1.2500",
         "1000.0000, 0, 0.0000",
+        "0.0000, 25, 0.0000",
         "100.0000, 10000, 100.0000",
-        "33.3300, 25, 0.0833",
-        "10.0020, 25, 0.0250",
-        "10.0060, 25, 0.0250",
-        "10.0100, 25, 0.0250",
-        "10.0140, 25, 0.0250",
+        "33.3300, 25, 0.0834",
+        "10.0020, 25, 0.0251",
+        "10.0060, 25, 0.0251",
+        "10.0100, 25, 0.0251",
+        "10.0140, 25, 0.0251",
+        "0.0001, 1, 0.0001",
+        "0.0100, 25, 0.0001",
     )
-    fun `calculateFee computes exact bps fee rounded HALF_EVEN to scale 4`(
+    fun `calculateFee rounds UP to scale 4 when feeBps and grossAmount are positive`(
         gross: String,
         feeBps: Int,
         expectedFee: String,

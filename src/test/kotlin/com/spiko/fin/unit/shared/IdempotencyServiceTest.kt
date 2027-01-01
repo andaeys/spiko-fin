@@ -19,6 +19,9 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
+import io.mockk.verifyOrder
+import jakarta.persistence.EntityManager
+import jakarta.persistence.Query
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.DisplayName
@@ -45,6 +48,11 @@ class IdempotencyServiceTest {
     private val meterRegistry = SimpleMeterRegistry()
     private val fintechMetrics = FintechMetrics(meterRegistry)
     private val repository = mockk<IdempotencyRepository>()
+    private val lockTimeoutQuery = mockk<Query> { every { executeUpdate() } returns 0 }
+    private val entityManager =
+        mockk<EntityManager> {
+            every { createNativeQuery(match { it.contains("SET LOCAL lock_timeout") }) } returns lockTimeoutQuery
+        }
     private val service =
         IdempotencyService(
             idempotencyRepository = repository,
@@ -52,6 +60,7 @@ class IdempotencyServiceTest {
             objectMapper = objectMapper,
             clockProvider = clockProvider,
             fintechMetrics = fintechMetrics,
+            entityManager = entityManager,
         )
 
     private val userId = UUID.fromString("019a7c2b-8f1a-7c00-9b44-1f2e3a4b5c6d")
@@ -97,10 +106,14 @@ class IdempotencyServiceTest {
         assertThat(savedSlot.captured.responseStatus).isEqualTo(201)
         assertThat(savedSlot.captured.responseBody).contains("\"orderId\":\"ord-123\"")
         assertThat(meterRegistry.find(FintechMetrics.METRIC_IDEMPOTENCY_REPLAYS).counter()).isNull()
+        verifyOrder {
+            entityManager.createNativeQuery(match { it.contains("SET LOCAL lock_timeout") })
+            repository.tryClaim(any())
+        }
     }
 
     @Test
-    fun `execute replays cached response and increments metric when completed key and hash match`() {
+    fun `execute rejects expired idempotency key instead of replaying cached response`() {
         val payload = SampleCommand(amount = BigDecimal("500.0000"), currency = "USD")
         val cachedResponse = SampleResponse(orderId = "ord-999", status = "EXECUTED")
         val existingEntity =
@@ -188,6 +201,10 @@ class IdempotencyServiceTest {
 
         assertThat(blockExecuted).isFalse()
         assertThat(meterRegistry.find(FintechMetrics.METRIC_IDEMPOTENCY_REPLAYS).counter()).isNull()
+        verifyOrder {
+            entityManager.createNativeQuery(match { it.contains("SET LOCAL lock_timeout") })
+            repository.tryClaim(any())
+        }
     }
 
     @Test

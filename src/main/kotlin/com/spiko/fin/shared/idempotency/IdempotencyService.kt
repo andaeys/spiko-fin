@@ -8,7 +8,9 @@ import com.spiko.fin.shared.domain.MissingHeaderException
 import com.spiko.fin.shared.domain.UuidV7
 import com.spiko.fin.shared.domain.ValidationException
 import com.spiko.fin.shared.observability.FintechMetrics
+import com.spiko.fin.shared.persistence.PostgresLockTimeout
 import io.github.oshai.kotlinlogging.KotlinLogging
+import jakarta.persistence.EntityManager
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
@@ -56,6 +58,7 @@ class IdempotencyService(
     private val objectMapper: ObjectMapper,
     private val clockProvider: ClockProvider,
     private val fintechMetrics: FintechMetrics,
+    private val entityManager: EntityManager,
 ) {
     private val log = KotlinLogging.logger {}
 
@@ -71,6 +74,7 @@ class IdempotencyService(
         val expiresAt = now.plus(request.ttl)
         val claimId = UuidV7.next()
 
+        PostgresLockTimeout.apply(entityManager)
         val rowsClaimed =
             idempotencyRepository.tryClaim(
                 IdempotencyClaimCommand(
@@ -130,16 +134,27 @@ class IdempotencyService(
         responseType: Class<T>,
     ): IdempotentResult<T> {
         val existing = loadExistingKey(request.userId, idempotencyKey, request.operation)
-
-        if (existing.requestHash != requestHash) {
-            throw IdempotencyKeyConflictException()
-        }
+        verifyReusableKey(existing, requestHash)
 
         return when (existing.status) {
             IdempotencyStatus.COMPLETED -> replayCompleted(existing, request, responseType)
             IdempotencyStatus.IN_PROGRESS,
             IdempotencyStatus.FAILED,
             -> throw conflictExceptionForNonCompleted(existing.status)
+        }
+    }
+
+    private fun verifyReusableKey(
+        existing: IdempotencyKeyEntity,
+        requestHash: String,
+    ) {
+        if (existing.requestHash != requestHash) {
+            throw IdempotencyKeyConflictException()
+        }
+        if (!existing.expiresAt.isAfter(clockProvider.now())) {
+            throw IdempotencyKeyConflictException(
+                "Idempotency-Key has expired. Please retry with a new Idempotency-Key.",
+            )
         }
     }
 

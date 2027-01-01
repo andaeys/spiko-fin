@@ -38,6 +38,8 @@ data class ProductPricePage(
 interface GetProductUseCase {
     fun getProduct(productId: ProductId): InvestmentProduct
 
+    fun getAuthoritativeProductForShare(productId: ProductId): InvestmentProduct
+
     fun getProductsByIds(productIds: Collection<ProductId>): Map<ProductId, InvestmentProduct>
 
     fun getPriceHistory(query: GetPriceHistoryQuery): ProductPricePage

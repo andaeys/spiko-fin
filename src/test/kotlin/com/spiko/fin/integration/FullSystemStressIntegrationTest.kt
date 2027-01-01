@@ -13,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.dao.DataAccessException
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.http.HttpHeaders
@@ -612,6 +613,27 @@ private class V7ConstraintProbe(
                 String::class.java,
             )
         assertThat(indexDef).isNotNull().contains("WHERE (ledger_tx_id IS NOT NULL)")
+        assertTruncateBlocked("ledger_transactions")
+        assertTruncateBlocked("ledger_entries")
+    }
+
+    private fun assertTruncateBlocked(tableName: String) {
+        var caught: DataAccessException? = null
+        transactionTemplate.executeWithoutResult { status ->
+            status.setRollbackOnly()
+            try {
+                jdbcTemplate.execute("TRUNCATE TABLE $tableName")
+            } catch (ex: DataAccessException) {
+                caught = ex
+            }
+        }
+        assertThat(caught)
+            .withFailMessage("Expected TRUNCATE on '%s' to be blocked by V8 trigger", tableName)
+            .isNotNull()
+        assertThat(caught?.rootCause?.message ?: "")
+            .contains("prevent_ledger_mutation")
+            .contains("append-only")
+            .contains("TRUNCATE")
     }
 
     private fun assertRejected(

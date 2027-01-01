@@ -39,7 +39,8 @@ interface RoundingPolicy {
 
 /**
  * Single authoritative financial rounding engine for spiko-fin:
- * - Monetary amounts & fees: scale 4, HALF_EVEN (Banker's Rounding)
+ * - Monetary amounts: scale 4, HALF_EVEN (Banker's Rounding)
+ * - Fees: scale 4, UP when feeBps > 0 and grossAmount > 0 (0.0000 when zero) to prevent micro-trade fee evasion
  * - NAV prices & unit quantities: scale 8, HALF_EVEN
  * - Buy unit allocation: scale 8, DOWN (truncate so investor never receives fractional dust exceeding paid cash)
  * - Percentages: scale 4, HALF_EVEN (returns 0.0000 when denominator is zero)
@@ -56,6 +57,7 @@ object FinancialRounding : RoundingPolicy {
     private val BPS_DIVISOR = BigDecimal("10000")
     private val PERCENT_MULTIPLIER = BigDecimal("100")
     private val INTERMEDIATE_CONTEXT: MathContext = MathContext.DECIMAL128
+    private val ZERO_MONEY: BigDecimal = BigDecimal.ZERO.setScale(MONEY_SCALE, RoundingMode.HALF_EVEN)
     private val ZERO_PERCENT: BigDecimal = BigDecimal.ZERO.setScale(PERCENTAGE_SCALE, RoundingMode.HALF_EVEN)
 
     override fun roundMoney(value: BigDecimal): BigDecimal = value.setScale(MONEY_SCALE, RoundingMode.HALF_EVEN)
@@ -76,11 +78,14 @@ object FinancialRounding : RoundingPolicy {
                 details = listOf(ErrorDetail(field = "feeBps", reason = "Value $feeBps is outside valid range")),
             )
         }
+        if (feeBps == 0 || grossAmount.compareTo(BigDecimal.ZERO) == 0) {
+            return ZERO_MONEY
+        }
         val rawFee =
             grossAmount
                 .multiply(BigDecimal(feeBps), INTERMEDIATE_CONTEXT)
                 .divide(BPS_DIVISOR, INTERMEDIATE_CONTEXT)
-        return roundMoney(rawFee)
+        return rawFee.setScale(MONEY_SCALE, RoundingMode.UP)
     }
 
     override fun roundPrice(value: BigDecimal): BigDecimal = value.setScale(PRICE_SCALE, RoundingMode.HALF_EVEN)

@@ -22,14 +22,18 @@ import com.spiko.fin.order.domain.OrderStatus
 import com.spiko.fin.order.domain.PricingCalculator
 import com.spiko.fin.portfolio.application.port.`in`.ApplyBuyHoldingCommand
 import com.spiko.fin.portfolio.application.port.`in`.ApplySellHoldingCommand
+import com.spiko.fin.portfolio.application.port.`in`.GetPortfolioUseCase
 import com.spiko.fin.portfolio.application.port.`in`.UpdateHoldingPort
 import com.spiko.fin.product.application.port.`in`.GetProductUseCase
 import com.spiko.fin.product.domain.InvestmentProduct
 import com.spiko.fin.product.domain.ProductType
+import com.spiko.fin.shared.domain.BelowMinimumAmountException
 import com.spiko.fin.shared.domain.ClockProvider
+import com.spiko.fin.shared.domain.CurrencyMismatchException
 import com.spiko.fin.shared.domain.DomainException
 import com.spiko.fin.shared.domain.ErrorDetail
 import com.spiko.fin.shared.domain.FinancialRounding
+import com.spiko.fin.shared.domain.InsufficientHoldingsException
 import com.spiko.fin.shared.domain.InvalidAmountException
 import com.spiko.fin.shared.domain.LedgerTransactionId
 import com.spiko.fin.shared.domain.Money
@@ -54,17 +58,19 @@ import java.util.UUID
 /**
  * Orchestrates atomic, idempotent BUY and SELL execution in strict canonical order:
  * 1. Idempotency claim
- * 2. Product lookup & domain guards
- * 3. Cash account locks & settlement (`cash_accounts`, ascending UUID order)
- * 4. Portfolio holding lock & cost-basis mutation (`portfolio_holdings`)
- * 5. Balanced 3-leg (or 2-leg zero-fee) double-entry ledger posting
- * 6. Immutable order receipt persistence
- * 7. Transactional outbox event, audit log, and business metrics
+ * 2. Product FOR SHARE lock & domain guards (`investment_products`)
+ * 3. Lock-free holding fast-fail guard (SELL only, before locking global system accounts)
+ * 4. Cash account locks & settlement (`cash_accounts`, ascending UUID order)
+ * 5. Portfolio holding lock & cost-basis mutation (`portfolio_holdings`)
+ * 6. Balanced 3-leg (or 2-leg zero-fee) double-entry ledger posting
+ * 7. Immutable order receipt persistence
+ * 8. Transactional outbox event, audit log, and business metrics
  */
 @Service
 @Suppress("LongParameterList")
 class OrderExecutionService(
     private val getProductUseCase: GetProductUseCase,
+    private val getPortfolioUseCase: GetPortfolioUseCase,
     private val tradeCashSettlementPort: TradeCashSettlementPort,
     private val updateHoldingPort: UpdateHoldingPort,
     private val postLedgerTransactionUseCase: PostLedgerTransactionUseCase,
@@ -110,8 +116,7 @@ class OrderExecutionService(
                         ),
                     responseType = CachedOrderReceipt::class.java,
                 ) {
-                    product.requireTradable()
-                    executeClaimedBuy(command, product, effectiveCurrency)
+                    executeClaimedBuy(command, effectiveCurrency) { resolvedProductType = it.name }
                 }
             toExecutionResult(result.body, result.replayed)
         }
@@ -129,7 +134,7 @@ class OrderExecutionService(
         ) {
             requireMaxScale(command.units, FinancialRounding.UNIT_SCALE, "units")
             val sellUnits = Quantity.of(command.units).requirePositive("units")
-            val product = loadAuthoritativeProduct(command.productId) { resolvedProductType = it.name }
+            loadAuthoritativeProduct(command.productId) { resolvedProductType = it.name }
 
             val result =
                 idempotencyService.execute(
@@ -148,8 +153,9 @@ class OrderExecutionService(
                         ),
                     responseType = CachedOrderReceipt::class.java,
                 ) {
-                    product.requireTradable()
-                    executeClaimedSell(command.userId, sellUnits, product)
+                    executeClaimedSell(command.userId, sellUnits, command.productId) {
+                        resolvedProductType = it.name
+                    }
                 }
             toExecutionResult(result.body, result.replayed)
         }
@@ -157,11 +163,20 @@ class OrderExecutionService(
 
     private fun executeClaimedBuy(
         command: BuyOrderCommand,
-        product: InvestmentProduct,
-        requestedCurrency: String?,
+        effectiveCurrency: String,
+        onProductLoaded: (ProductType) -> Unit,
     ): CachedOrderReceipt {
-        val grossAmount =
-            Money.of(command.amount, requestedCurrency ?: product.currency).requirePositive("amount")
+        // Lock Step 0: investment_products (FOR SHARE) to prevent TOCTOU vs admin NAV/status updates
+        val product = getProductUseCase.getAuthoritativeProductForShare(command.productId)
+        onProductLoaded(product.productType)
+        product.requireTradable()
+        if (effectiveCurrency != product.currency) {
+            throw CurrencyMismatchException(
+                expectedCurrency = product.currency,
+                actualCurrency = effectiveCurrency,
+            )
+        }
+        val grossAmount = Money.of(command.amount, effectiveCurrency).requirePositive("amount")
         product.requireMinimumInvestment(grossAmount)
         val quote = PricingCalculator.calculateBuy(grossAmount, product.currentNav, product.feeBps)
 
@@ -192,9 +207,17 @@ class OrderExecutionService(
     private fun executeClaimedSell(
         userId: UserId,
         sellUnits: Quantity,
-        product: InvestmentProduct,
+        productId: ProductId,
+        onProductLoaded: (ProductType) -> Unit,
     ): CachedOrderReceipt {
+        // Lock Step 0: investment_products (FOR SHARE) to prevent TOCTOU vs admin NAV/status updates
+        val product = getProductUseCase.getAuthoritativeProductForShare(productId)
+        onProductLoaded(product.productType)
+        product.requireTradable()
         val quote = PricingCalculator.calculateSell(sellUnits, product.currentNav, product.feeBps, product.currency)
+
+        // Fast-fail lock-free holding lookup BEFORE locking global singleton system cash accounts
+        requirePreLockHoldingAndMinimum(userId, product.id, sellUnits, quote)
 
         // Lock Step 1: cash_accounts (canonical ascending account_id order)
         val settlement =
@@ -215,11 +238,50 @@ class OrderExecutionService(
                     proceeds = quote.netAmount,
                 ),
             )
+        // Re-check minimum sell notional authoritatively under lock in case holdings increased concurrently
+        if (quote.grossAmount.amount < MIN_SELL_NOTIONAL && !sellHoldingResult.holding.units.isZero()) {
+            throwBelowMinPartialSell(quote)
+        }
 
         val order = persistLedgerAndOrder(userId, product, quote, settlement)
         publishAndRecordSuccess(order, product, realizedPnl = sellHoldingResult.tradeRealizedPnl)
         return CachedOrderReceipt.from(order, product, realizedPnl = sellHoldingResult.tradeRealizedPnl)
     }
+
+    private fun requirePreLockHoldingAndMinimum(
+        userId: UserId,
+        productId: ProductId,
+        sellUnits: Quantity,
+        quote: OrderQuote,
+    ) {
+        val preLockUnits = getPortfolioUseCase.findHoldingUnitsOrNull(userId, productId)
+        if (preLockUnits == null || preLockUnits < sellUnits) {
+            throw InsufficientHoldingsException(
+                details =
+                    listOf(
+                        ErrorDetail(
+                            field = "units",
+                            reason = "Insufficient holdings for product '$productId'",
+                        ),
+                    ),
+            )
+        }
+        if (quote.grossAmount.amount < MIN_SELL_NOTIONAL && sellUnits.units < preLockUnits.units) {
+            throwBelowMinPartialSell(quote)
+        }
+    }
+
+    private fun throwBelowMinPartialSell(quote: OrderQuote): Nothing =
+        throw BelowMinimumAmountException(
+            message = "Partial sell notional must be at least ${MIN_SELL_NOTIONAL.toPlainString()} ${quote.currency}.",
+            details =
+                listOf(
+                    ErrorDetail(
+                        field = "units",
+                        reason = "Full position close-out is required below ${MIN_SELL_NOTIONAL.toPlainString()}",
+                    ),
+                ),
+        )
 
     private fun loadAuthoritativeProduct(
         productId: ProductId,
@@ -522,6 +584,7 @@ class OrderExecutionService(
     }
 
     companion object {
+        val MIN_SELL_NOTIONAL: BigDecimal = BigDecimal("1.0000")
         private const val HTTP_CREATED = 201
         private const val OPERATION_BUY = "order_buy"
         private const val OPERATION_SELL = "order_sell"
